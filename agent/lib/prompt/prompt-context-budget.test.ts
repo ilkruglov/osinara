@@ -23,7 +23,10 @@ import { modeInstructions } from "./mode-instructions.js";
 // excuses (a group chat, 30.11: "it was a joke", "the archive does not load"); a correction that
 // comes with an insult is still a correction; name a position only after rereading that line.
 // The repeated-rudeness line and the shorter mistake sentence went out.
-const CORE_CHARACTER_BUDGET = 12_800;
+// +100 on 1 December 2026 (owner): a mistake owned with the admission first and no words around
+// the fix; on 1.8.71 she still said "you are right" and stated the other side's point, then "it
+// was your own thought". Naming the person's claim before judging it replaced "reread it".
+const CORE_CHARACTER_BUDGET = 12_900;
 // Raised by 200 on 8 September 2026 for the mandatory used-memory directive wording, including
 // the "after the answer, not instead of it" clause added after the directive-only eval case.
 // Raised by 400 on 10 September 2026: a chat rule is born only by an explicit durable request.
@@ -85,7 +88,10 @@ const EXTERNAL_WORST_CASE_CHARACTER_BUDGET = 26_400;
 // +200 the same day for the image grant lines now counted in the external worst case (37 801).
 // 40 000 on 13 November 2026, owner's word: the core names the feminine in headings and «бы»
 // phrases, where Mia still slipped into the masculine (37 938 at the time).
-const AUTHORED_TOTAL_CHARACTER_BUDGET = 40_000;
+// 50 000 on 1 December 2026, owner's word: this limit only guards the test, so it stops asking for
+// a decision every hundred characters (a group with every grant, reactions and authored skills
+// was near 40 000).
+const AUTHORED_TOTAL_CHARACTER_BUDGET = 50_000;
 
 describe("authored prompt context budget", () => {
   it("keeps stable and mode-scoped instructions bounded", async () => {
