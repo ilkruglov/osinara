@@ -26,7 +26,9 @@ import { modeInstructions } from "./mode-instructions.js";
 // +100 on 1 December 2026 (owner): a mistake owned with the admission first and no words around
 // the fix; on 1.8.71 she still said "you are right" and stated the other side's point, then "it
 // was your own thought". Naming the person's claim before judging it replaced "reread it".
-const CORE_CHARACTER_BUDGET = 12_900;
+// +200 on 2 December 2026 (owner): the timeline's record numbers (#N) are for her only; her chat
+// summaries cited them after nearly every point (51 in two summaries on 1 December).
+const CORE_CHARACTER_BUDGET = 13_100;
 // Raised by 200 on 8 September 2026 for the mandatory used-memory directive wording, including
 // the "after the answer, not instead of it" clause added after the directive-only eval case.
 // Raised by 400 on 10 September 2026: a chat rule is born only by an explicit durable request.
