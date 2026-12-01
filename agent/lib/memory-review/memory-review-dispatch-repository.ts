@@ -36,6 +36,7 @@ import {
   type ReviewSubjectSlots,
 } from "./memory-review-prompt.js";
 import type { MemoryReviewClaim } from "./memory-review-repository.js";
+import { replySpeakerSqlAfter } from "../telegram-reply-speaker.js";
 import { projectReviewSource as project, type ReviewSourceRow } from "./memory-review-source.js";
 import { TURN_START_LOCK_SQL, TURN_START_PAUSED_SQL } from "../deploy/turn-start-pause.js";
 import { MEMORY_REVIEW_CLAIM_LOCK } from "./memory-review-lane-restart.js";
@@ -298,7 +299,8 @@ async function precedingContext(
     `SELECT message.id, message.sequence_id::text, message.actor_kind, message.actor_id,
             message.message_thread_id::text, message.sender_username,
             message.sender_display_name, message.sender_tag, message.message_kind, message.content_text,
-            message.reply_to_sequence_id::text, message.sent_at, message.telegram_user_id
+            message.reply_to_sequence_id::text, message.sent_at, message.telegram_user_id,
+            ${replySpeakerSqlAfter("$5::bigint")}
        FROM telegram_group_messages AS message
       WHERE message.conversation_id = $1
         AND message.message_thread_id IS NOT DISTINCT FROM $2::bigint
@@ -489,11 +491,13 @@ export const memoryReviewDispatchRepository = {
           `SELECT message.id, message.sequence_id::text, message.actor_kind, message.actor_id,
                   message.message_thread_id::text, message.sender_username,
                   message.sender_display_name, message.sender_tag, message.message_kind, message.content_text,
-                  message.reply_to_sequence_id::text, message.sent_at, message.telegram_user_id
+                  message.reply_to_sequence_id::text, message.sent_at, message.telegram_user_id,
+                  ${replySpeakerSqlAfter("$2::bigint")}
              FROM memory_review_batch_sources AS source
              JOIN telegram_group_messages AS message ON message.id = source.timeline_entry_id
             WHERE source.batch_id = $1 ORDER BY source.timeline_sequence`,
-          [row.id],
+          // Nothing from before review was last turned back on, a reply's target included.
+          [row.id, row.context_floor_sequence],
         );
         if (sources.rows.length !== row.source_count)
           throw new AppError(

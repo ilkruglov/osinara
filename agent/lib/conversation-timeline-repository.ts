@@ -16,6 +16,7 @@ import { database } from "./database.js";
 import {
   REPLY_ANCESTRY_DEPTH,
   type TelegramGroupJournalEntry,
+  type TelegramTimelineSpeaker,
 } from "./telegram-group-journal-context.js";
 import {
   requireTelegramPositiveBigint,
@@ -26,6 +27,7 @@ import {
 } from "./telegram-group-message-storage.js";
 import { lockApplicationConversation } from "./conversation-lock.js";
 import { journalText } from "./secret-redaction.js";
+import { REPLY_SPEAKER_SQL } from "./telegram-reply-speaker.js";
 
 const AGENT_ACTOR_ID = "agent:osinara";
 const AGENT_DISPLAY_NAME = "Мия";
@@ -47,6 +49,7 @@ interface TimelineRow {
   message_thread_id: string | null;
   reply_to_message_id: string | null;
   reply_to_sequence_id: string | null;
+  reply_to_speaker: TelegramTimelineSpeaker | null;
   sender_display_name: string | null;
   sender_is_bot: boolean;
   sender_tag: string | null;
@@ -79,7 +82,8 @@ const TIMELINE_COLUMNS = `message.id, message.sequence_id::text, message.actor_k
   message.actor_id, message.telegram_message_id::text, message.message_thread_id::text,
   message.telegram_user_id, message.sender_username, message.sender_display_name,
   message.sender_tag, message.sender_is_bot, message.message_kind, message.content_text,
-  message.reply_to_message_id::text, message.reply_to_sequence_id::text, message.sent_at`;
+  message.reply_to_message_id::text, message.reply_to_sequence_id::text, message.sent_at,
+  ${REPLY_SPEAKER_SQL}`;
 
 function project(row: TimelineRow): TelegramGroupJournalEntry {
   return {
@@ -92,6 +96,7 @@ function project(row: TimelineRow): TelegramGroupJournalEntry {
     messageThreadId: row.message_thread_id,
     replyToMessageId: row.reply_to_message_id,
     replyToSequenceId: row.reply_to_sequence_id,
+    replyToSpeaker: row.reply_to_speaker,
     senderDisplayName: row.sender_display_name,
     senderIsBot: row.sender_is_bot,
     senderTag: row.sender_tag,

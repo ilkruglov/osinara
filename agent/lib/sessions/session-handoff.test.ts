@@ -166,6 +166,27 @@ describe("prepareSessionHandoff", () => {
     );
   });
 
+  // 30 November 2026: counting a reply's target name in the raw preselection kept 93 of the 100
+  // entries that fit; the exact rendering drops what does not fit, so the names are left to it.
+  it("leaves the names of reply targets to the rendering when it preselects", () => {
+    const plain = Array.from({ length: 200 }, (_, index) =>
+      entry(String(100 + index), "т".repeat(320), "2026-10-10T11:00:00.000Z"),
+    );
+    const replies = plain.map((item) => ({
+      ...item,
+      replyToSequenceId: "1",
+      replyToSpeaker: {
+        actorKind: "user" as const,
+        senderDisplayName: "Очень длинное имя участника чата",
+        senderUsername: "very_long_username_of_member",
+      },
+    }));
+    const kept = selectHandoffSource(plain, startedAt).length;
+
+    expect(kept).toBeLessThan(plain.length);
+    expect(selectHandoffSource(replies, startedAt)).toHaveLength(kept);
+  });
+
   it("keeps the newest entries within the budget, measured on the rendering", async () => {
     const long = Array.from({ length: 30 }, (_, index) =>
       entry(String(10 + index), "ж".repeat(2_000), "2026-10-10T11:00:00.000Z"),

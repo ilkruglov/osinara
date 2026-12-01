@@ -113,6 +113,43 @@ describeWithDatabase("unified Telegram group timeline repository", () => {
     expect(entries[1]?.senderDisplayName).toBe("Мия");
   });
 
+  // 27 November 2026: each entry carries who it answers, read from the journal with the entry, so
+  // the line names that author even when the timeline budget later drops the target itself.
+  it("carries the author of the message each entry answers", async () => {
+    const groupId = await group();
+    const inbound = await telegramGroupJournalRepository.record(groupId, message("10"));
+    const agent = await telegramGroupJournalRepository.recordAgentResponse({
+      applicationSessionId: null,
+      contentText: "Ответ",
+      deliveredAt: new Date("2026-07-28T10:01:00.000Z"),
+      groupId,
+      messageThreadId: null,
+      replyToEntryId: inbound.entryId,
+      telegramMessageIds: ["20"],
+    });
+    const reply = await telegramGroupJournalRepository.record(groupId, message("30", "20"));
+
+    const entries = await telegramGroupJournalRepository.listRecent({
+      anchorEntryId: null,
+      beforeSequence: null,
+      groupId,
+      limit: 50,
+      messageThreadId: null,
+    });
+    const bySequence = (sequenceId: string) =>
+      entries.find((entry) => entry.sequenceId === sequenceId);
+
+    expect(bySequence(inbound.sequenceId)?.replyToSpeaker).toBeNull();
+    expect(bySequence(reply.sequenceId)).toMatchObject({
+      replyToSequenceId: agent.sequenceId,
+      replyToSpeaker: { actorKind: "agent_self", senderDisplayName: "Мия" },
+    });
+    expect(bySequence(agent.sequenceId)).toMatchObject({
+      replyToSequenceId: inbound.sequenceId,
+      replyToSpeaker: { actorKind: "user", senderDisplayName: "Анна", senderUsername: null },
+    });
+  });
+
   it("records an agent-delivered attachment without an inbound Telegram file ID", async () => {
     const groupId = await group();
 
@@ -353,6 +390,10 @@ describeWithDatabase("unified Telegram group timeline repository", () => {
 
     expect(page.entries.map((entry) => entry.telegramMessageId)).toEqual(["30", "32", "33"]);
     expect(page.entries.map((entry) => entry.telegramMessageId)).not.toContain("40");
+    // Nor does the name of its author come in through the reply that points across topics.
+    const crossTopic = page.entries.find((entry) => entry.telegramMessageId === "33");
+    expect(crossTopic?.replyToSequenceId).toBe(foreignParent.sequenceId);
+    expect(crossTopic?.replyToSpeaker).toBeNull();
     expect(sameTopicParent.sequenceId).not.toBe(foreignParent.sequenceId);
   });
 });

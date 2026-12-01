@@ -209,6 +209,12 @@ describeWithDatabase("conversationRepository", () => {
       limit: 1,
     });
     expect(recent.map((entry) => entry.sequenceId)).toEqual(["2", "3", "4", "6"]);
+    // #2 answers #1, which the page left out: the line still names who it answers.
+    expect(recent[0]?.replyToSpeaker).toEqual({
+      actorKind: "agent_self",
+      senderDisplayName: "Мия",
+      senderUsername: null,
+    });
     const incremental = await conversationTimelineRepository.listIncremental({
       afterSequence: "5",
       anchorEntryId: id("7"),

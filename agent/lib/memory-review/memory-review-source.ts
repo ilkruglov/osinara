@@ -8,7 +8,10 @@
  *   keep it.
  */
 import { journalText } from "../secret-redaction.js";
-import type { TelegramGroupJournalEntry } from "../telegram-group-journal-context.js";
+import type {
+  TelegramGroupJournalEntry,
+  TelegramTimelineSpeaker,
+} from "../telegram-group-journal-context.js";
 
 /** The dispatch repository's rows add the author's Telegram id. */
 export interface ReviewSourceRow {
@@ -19,6 +22,8 @@ export interface ReviewSourceRow {
   message_kind: string;
   message_thread_id: string | null;
   reply_to_sequence_id: string | null;
+  /** Read only where the review prompt is built (the dispatcher), not on every passive message. */
+  reply_to_speaker?: TelegramTimelineSpeaker | null;
   sender_display_name: string | null;
   sender_tag: string | null;
   sender_username: string | null;
@@ -36,6 +41,7 @@ export function projectReviewSource(row: ReviewSourceRow): TelegramGroupJournalE
     messageKind: row.message_kind,
     messageThreadId: row.message_thread_id,
     replyToSequenceId: row.reply_to_sequence_id,
+    replyToSpeaker: row.reply_to_speaker ?? null,
     senderDisplayName: row.sender_display_name,
     senderTag: row.sender_tag,
     senderUsername: row.sender_username,

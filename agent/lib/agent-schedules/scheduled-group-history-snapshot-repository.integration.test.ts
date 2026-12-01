@@ -202,6 +202,44 @@ describeWithDatabase("scheduled group history snapshot repository", () => {
     expect(chunk.timeline).not.toContain("4242");
   });
 
+  // 30 November 2026: a digest from the snapshot names who a reply answers, as the timeline does.
+  it("names the author of the message an entry answers", async () => {
+    const { groupId, job } = await createClaimedSchedule();
+    for (const sequence of [1, 2]) {
+      await insertTimelineEntry({
+        content: `реплика ${sequence}`,
+        groupId,
+        sentAt: new Date(`2026-08-16T0${sequence}:00:00.000Z`),
+        sequence,
+      });
+    }
+    await database().query(
+      `UPDATE telegram_group_messages AS reply
+          SET reply_to_entry_id = target.id, reply_to_sequence_id = target.sequence_id
+         FROM telegram_group_messages AS target
+        WHERE reply.group_id = $1 AND reply.sequence_id = 2
+          AND target.group_id = $1 AND target.sequence_id = 1`,
+      [groupId],
+    );
+    await scheduledGroupHistorySnapshotRepository.prepare({
+      groupId,
+      runId: job.runId,
+      scheduleId: job.id,
+    });
+
+    const stored = await database().query<{ entries: Record<string, unknown>[] }>(
+      "SELECT entries FROM agent_schedule_history_chunks WHERE run_id = $1",
+      [job.runId],
+    );
+    expect(stored.rows[0]?.entries[0]).not.toHaveProperty("replyToName");
+    expect(stored.rows[0]?.entries[1]).toMatchObject({
+      replyToActor: "[user]",
+      replyToName: "Участник",
+      replyToSequence: "1",
+    });
+    expect(stored.rows[0]?.entries[1]).not.toHaveProperty("replyToSpeaker");
+  });
+
   it("hides a secret of a long entry in every part it is cut into", async () => {
     const { groupId, job, sessionId } = await createClaimedSchedule();
     const pemLine = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj";

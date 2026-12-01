@@ -19,7 +19,11 @@ import { modeInstructions } from "./mode-instructions.js";
 // Raised by 400 on 9 September 2026: style records are a hint, not a promise; namesakes by username.
 // Raised by 400 on 10 September 2026: mirroring is how the no-swearing rule leaked. 34 of 1 708 of
 // her group messages carried obscene roots, some quoting the other person, some her own voice.
-const CORE_CHARACTER_BUDGET = 12_400;
+// +400 on 30 November 2026 (noisy groups): own a mistake in one phrase and fix it, no invented
+// excuses (a group chat, 30.11: "it was a joke", "the archive does not load"); a correction that
+// comes with an insult is still a correction; name a position only after rereading that line.
+// The repeated-rudeness line and the shorter mistake sentence went out.
+const CORE_CHARACTER_BUDGET = 12_800;
 // Raised by 200 on 8 September 2026 for the mandatory used-memory directive wording, including
 // the "after the answer, not instead of it" clause added after the directive-only eval case.
 // Raised by 400 on 10 September 2026: a chat rule is born only by an explicit durable request.
@@ -42,7 +46,9 @@ const PRIVATE_CHARACTER_BUDGET = 16_300;
 // Raised by 400 on 22 September 2026 for the same browser_task sentence.
 // Raised by 200 on 5 October 2026: the selected quote is explained outside the snapshot.
 // +200 on 16 October 2026: the absolute swearing ban moved from the core into the trusted zones.
-const FAMILY_CHARACTER_BUDGET = 18_400;
+// +400 on 30 November 2026: a long summary reads history in pages up to ~300 entries and names the
+// range it read; the current request is only in the last message block of the session.
+const FAMILY_CHARACTER_BUDGET = 18_800;
 // Raised by 400 on 6 September 2026 for the addressing section with the explicit silence directive,
 // then by 2 200 on 7 September for the participants section ported from upstream v0.21.2: opinions
 // about behaviour on request, comparisons by a stated criterion, no diagnoses, no template refusal,
@@ -64,7 +70,9 @@ const EXTERNAL_CHARACTER_BUDGET = 15_100;
 // +100 on 6 November 2026 for the send_widget grant line (Telegram widgets; measured 25 663).
 // +100 on 24 November 2026 for the image rule «vision guesses are hypotheses» (owner's «делай»
 // after vision named two memes as fact; measured 25 772).
-const EXTERNAL_WORST_CASE_CHARACTER_BUDGET = 25_800;
+// +600 on 30 November 2026 (noisy groups): the paged long-summary sentence, a named scope done in
+// full, search before "there is no such thing", the current request only in the last block.
+const EXTERNAL_WORST_CASE_CHARACTER_BUDGET = 26_400;
 // Raised by 300 on 5 September 2026 for the two analyst skill lines in the external grant block,
 // then by 600 the same day for the memory policy (used-memory directive, selection criterion),
 // then by 300 for the owner's rule on mild, self-invented swearing in the core, then by 300 on

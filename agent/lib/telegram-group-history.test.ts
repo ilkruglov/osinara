@@ -208,6 +208,63 @@ describe("Telegram group history", () => {
     expect(loadCapabilities).not.toHaveBeenCalled();
   });
 
+  // 27 November 2026: a summary read from history must not mix up who answered whom either.
+  it("names the author of the message an entry answers, as the timeline does", async () => {
+    const repository = {
+      search: vi.fn().mockResolvedValue({
+        entries: [
+          {
+            actorId: "bot-1",
+            actorKind: "telegram_bot",
+            contentText: "Зависит от задачи",
+            messageKind: "text",
+            messageThreadId: null,
+            replyToSequenceId: "68137",
+            replyToSpeaker: {
+              actorKind: "user",
+              senderDisplayName: "Боря",
+              senderUsername: "borya_k",
+            },
+            senderDisplayName: "Помощница",
+            senderUsername: "helper_bot",
+            sentAt: "2026-11-27T10:56:58.000Z",
+            sequenceId: "68139",
+          },
+          {
+            actorId: "user-1",
+            actorKind: "user",
+            contentText: "без ответа",
+            messageKind: "text",
+            messageThreadId: null,
+            replyToSequenceId: null,
+            senderDisplayName: "Пух",
+            senderUsername: null,
+            sentAt: "2026-11-27T10:57:00.000Z",
+            sequenceId: "68140",
+          },
+        ],
+        nextBeforeSequence: null,
+      }),
+    };
+
+    const result = await searchTelegramGroupHistory(
+      repository,
+      {},
+      context({ groupId: "group-1", groupType: "family_private" }),
+      vi.fn(),
+    );
+
+    // The bot is a bot here as in the timeline; it was labelled [user] before 30 November 2026.
+    expect(result.entries[0]).toMatchObject({
+      actor: "[telegram:bot]",
+      replyToActor: "[user]",
+      replyToName: "Боря (borya_k)",
+      replyToSequence: "68137",
+    });
+    expect(result.entries[1]).not.toHaveProperty("replyToName");
+    expect(result.entries[1]).not.toHaveProperty("replyToActor");
+  });
+
   it("keeps only attachment classes allowed by the current external policy", async () => {
     const baseEntry = {
       actorId: "user-1",

@@ -18,6 +18,11 @@ import { AppError } from "../app-error.js";
 import { database } from "../database.js";
 import { journalText } from "../secret-redaction.js";
 import {
+  replyTargetFields,
+  type TelegramTimelineSpeaker,
+} from "../telegram-group-journal-context.js";
+import { REPLY_SPEAKER_EXPRESSION } from "../telegram-reply-speaker.js";
+import {
   chunkScheduledGroupHistory,
   serializeScheduledGroupHistoryChunk,
   type ScheduledGroupHistoryEntry,
@@ -27,7 +32,7 @@ import { UUID_PATTERN } from "../tool-input-validation.js";
 const TIMELINE_QUERY_LIMIT = 1_001;
 
 interface TimelineSnapshotRow {
-  entries: ScheduledGroupHistoryEntry[];
+  entries: (ScheduledGroupHistoryEntry & { replyToSpeaker: TelegramTimelineSpeaker | null })[];
   family_id: string;
   group_id: string;
   run_id: string;
@@ -143,6 +148,7 @@ export const scheduledGroupHistorySnapshotRepository = {
                   'displayName', message.sender_display_name,
                   'kind', message.message_kind,
                   'replyToSequence', message.reply_to_sequence_id::text,
+                  'replyToSpeaker', ${REPLY_SPEAKER_EXPRESSION},
                   'sentAt', message.sent_at,
                   'sequence', message.sequence_id::text,
                   'username', message.sender_username
@@ -167,7 +173,11 @@ export const scheduledGroupHistorySnapshotRepository = {
         );
       }
       const chunks = chunkScheduledGroupHistory(
-        snapshot.entries.map((entry) => ({ ...entry, content: journalText(entry.content) })),
+        snapshot.entries.map(({ replyToSpeaker, ...entry }) => ({
+          ...entry,
+          content: journalText(entry.content),
+          ...(replyToSpeaker ? replyTargetFields(replyToSpeaker) : {}),
+        })),
       );
       const inserted = await client.query(
         `INSERT INTO agent_schedule_history_snapshots

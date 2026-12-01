@@ -29,6 +29,7 @@ import {
   visibleTelegramTimelineEntry,
 } from "./telegram-attachment-reference-access.js";
 import {
+  replyTargetLength,
   selectTelegramGroupJournalContext,
   type TelegramGroupJournalEntry,
   type TelegramTimelineOmission,
@@ -163,8 +164,9 @@ function windowEntry(
   return shortened.length < text.length ? { ...entry, contentText: shortened } : entry;
 }
 
+// A reply line also names who it answers (30 November 2026); that name counts too.
 const windowCost = (entry: TelegramGroupJournalEntry) =>
-  (entry.contentText ?? "").length + RECENT_WINDOW_ENTRY_OVERHEAD;
+  (entry.contentText ?? "").length + RECENT_WINDOW_ENTRY_OVERHEAD + replyTargetLength(entry);
 
 /**
  * The newest entries that fit the recent-window character cap, in chronological order. A long

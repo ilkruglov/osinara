@@ -3,6 +3,8 @@
  *
  * Exports:
  * - `TelegramGroupJournalEntry`: normalized unified timeline projection.
+ * - `TelegramTimelineSpeaker`, `timelineSpeakerName`: who wrote an entry, as the timeline names
+ *   them; a reply line names the author of its target the same way (`reply:#68137 [user] "Боря"`).
  * - `TelegramGroupAttachmentSummary`: model-safe lazy attachment reference metadata.
  * - `TelegramTimelineOmission`: trusted rendering metadata for an omitted history prefix.
  * - `renderTelegramGroupJournalContext`: exact safe serialization of a selected entry set.
@@ -21,22 +23,32 @@ import { escapeUntrustedContextJson } from "./untrusted-context-json.js";
 import type { TelegramTimelineActorKind } from "./telegram-inbound-actor.js";
 import { participantLabel } from "./telegram-participant-label.js";
 
-export interface TelegramGroupJournalEntry {
+/** Who wrote an entry: enough to name them the way their own lines are named. */
+export interface TelegramTimelineSpeaker {
+  actorKind: TelegramTimelineActorKind;
+  senderDisplayName: string | null;
+  senderUsername: string | null;
+}
+
+export interface TelegramGroupJournalEntry extends TelegramTimelineSpeaker {
   attachment?: TelegramGroupAttachmentSummary;
   /** Internal selection identity; the formatter never renders it to the model. */
   entryId?: string;
   actorId: string;
-  actorKind: TelegramTimelineActorKind;
   contentText: string | null;
   messageKind: string;
   messageThreadId: string | null;
   replyToSequenceId: string | null;
+  /**
+   * The author of the message this one answers, from the journal: named on the line so the model
+   * need not find the target, which may have left the timeline (27 November 2026: Mia took a bot's
+   * answer to another person for an answer to herself).
+   */
+  replyToSpeaker?: TelegramTimelineSpeaker | null;
   sequenceId: string;
   replyToMessageId?: string | null;
-  senderDisplayName: string | null;
   /** The member tag the group showed next to the sender at that message; not an identity. */
   senderTag?: string | null;
-  senderUsername: string | null;
   sentAt: string;
   senderIsBot?: boolean;
   telegramMessageId?: string;
@@ -142,27 +154,65 @@ function stamp(
   };
 }
 
+/** The kind of author a line carries in brackets, the same in the timeline and in tool results. */
+export function timelineActorTag(actorKind: TelegramTimelineActorKind): string {
+  return actorKind === "agent_self"
+    ? "agent:self"
+    : actorKind === "telegram_channel"
+      ? "telegram:channel"
+      : actorKind === "telegram_bot"
+        ? "telegram:bot"
+        : "user";
+}
+
+/** Mia's own entries keep her name; people and bots carry their username next to it. */
+export function timelineSpeakerName(speaker: TelegramTimelineSpeaker): string {
+  return speaker.actorKind === "agent_self"
+    ? (speaker.senderDisplayName ?? timelineActorTag(speaker.actorKind))
+    : (participantLabel(speaker.senderDisplayName, speaker.senderUsername) ??
+        timelineActorTag(speaker.actorKind));
+}
+
+/** The kind and the name of an author, as a timeline line shows them. */
+function speakerLabel(speaker: TelegramTimelineSpeaker): string {
+  return `[${timelineActorTag(speaker.actorKind)}] ${escapeUntrustedContextJson(timelineSpeakerName(speaker))}`;
+}
+
+/**
+ * Who a line answers, labelled as that author's own lines are. The kind keeps a member called Мия
+ * apart from Mia herself when the target is not in the timeline.
+ */
+function replyTargetSuffix(entry: TelegramGroupJournalEntry): string {
+  return entry.replyToSpeaker ? ` ${speakerLabel(entry.replyToSpeaker)}` : "";
+}
+
+/** How much a reply line's target label adds to the line; 0 for a line that answers nobody known. */
+export function replyTargetLength(entry: TelegramGroupJournalEntry): number {
+  return replyTargetSuffix(entry).length;
+}
+
+/** The same for tool results and the memory review, as JSON fields. */
+export function replyTargetFields(speaker: TelegramTimelineSpeaker): {
+  replyToActor: string;
+  replyToName: string;
+} {
+  return {
+    replyToActor: `[${timelineActorTag(speaker.actorKind)}]`,
+    replyToName: timelineSpeakerName(speaker),
+  };
+}
+
 function renderEntry(entry: TelegramGroupJournalEntry, time: string): string {
-  const actor =
-    entry.actorKind === "agent_self"
-      ? "agent:self"
-      : entry.actorKind === "telegram_channel"
-        ? "telegram:channel"
-        : entry.actorKind === "telegram_bot"
-          ? "telegram:bot"
-          : "user";
-  // Mia's own entries keep her name; people and bots carry their username next to it.
-  const name =
-    entry.actorKind === "agent_self"
-      ? (entry.senderDisplayName ?? actor)
-      : (participantLabel(entry.senderDisplayName, entry.senderUsername) ?? actor);
-  const reply = entry.replyToSequenceId === null ? "" : ` reply:#${entry.replyToSequenceId}`;
+  const reply =
+    entry.replyToSequenceId === null
+      ? ""
+      : ` reply:#${entry.replyToSequenceId}${replyTargetSuffix(entry)}`;
   const attachment =
     entry.attachment === undefined
       ? ""
       : ` attachment:${escapeUntrustedContextJson(entry.attachment)}`;
   const tag = entry.senderTag ? ` tag:${escapeUntrustedContextJson(entry.senderTag)}` : "";
-  return `#${entry.sequenceId} [${actor}] ${escapeUntrustedContextJson(name)}${tag}${reply} ${time} ${escapeUntrustedContextJson(entry.contentText)}${attachment}`;
+  return `#${entry.sequenceId} ${speakerLabel(entry)}${tag}${reply} ${time} ${escapeUntrustedContextJson(entry.contentText)}${attachment}`;
 }
 
 /** One entry's line and the day separator in force at it. */

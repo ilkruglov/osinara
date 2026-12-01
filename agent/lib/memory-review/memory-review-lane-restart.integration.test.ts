@@ -48,6 +48,17 @@ async function turnReviewBackOn(groupId: string): Promise<void> {
 const claim = (now: Date) =>
   memoryReviewDispatchRepository.claimPending({ leaseMilliseconds: 60_000, limit: 5, now });
 
+/** Makes journal message `from` a reply to message `to` of the same conversation. */
+const replyTo = (conversationId: string, from: number, to: number) =>
+  database().query(
+    `UPDATE telegram_group_messages AS reply
+        SET reply_to_entry_id = target.id, reply_to_sequence_id = target.sequence_id
+       FROM telegram_group_messages AS target
+      WHERE reply.conversation_id = $1 AND reply.sequence_id = $2
+        AND target.conversation_id = $1 AND target.sequence_id = $3`,
+    [conversationId, from, to],
+  );
+
 /** A batch leased and its session prepared, then review switched off and back on. */
 async function leaseThenRestart() {
   const fixture = await createMainAgentMemoryFixture();
@@ -182,6 +193,52 @@ describeWithDatabase("memory review turned back on", () => {
     const [next] = await claim(new Date());
     expect(next?.entries[0]?.sequenceId).toBe("31");
     expect(next?.prompt).not.toMatch(/Сообщение памяти (?:[2-9]|[12]\d|30)(?!\d)/u);
+  });
+
+  // 30 November 2026: the review names who a reply answers, but not an author from the time review
+  // was off ("с момента включения"); the number of the target stays.
+  it("names a reply's target only when it came after review was turned back on", async () => {
+    const fixture = await createMainAgentMemoryFixture();
+    await setReview(fixture.groupId, false);
+    await observe(fixture, 2, 30);
+    await turnReviewBackOn(fixture.groupId);
+    await observe(fixture, 31, 80);
+    await replyTo(fixture.conversationId, 31, 30);
+    await replyTo(fixture.conversationId, 32, 31);
+
+    const [next] = await claim(new Date());
+    const entry = (sequence: string) =>
+      next?.entries.find((candidate) => candidate.sequenceId === sequence);
+    expect(entry("31")).toMatchObject({ replyToSequenceId: "30", replyToSpeaker: null });
+    expect(entry("32")?.replyToSpeaker).toMatchObject({ actorKind: "user" });
+    expect(next?.prompt.match(/"replyToName"/gu)).toHaveLength(1);
+  });
+
+  // Round 3 review, 30 November 2026: the same holds for the earlier context shown before a batch.
+  it("names a reply's target in the earlier context only when it came after review was back on", async () => {
+    const fixture = await createMainAgentMemoryFixture();
+    await setReview(fixture.groupId, false);
+    await observe(fixture, 2, 30);
+    await turnReviewBackOn(fixture.groupId);
+    await observe(fixture, 31, 35);
+    // As if a batch had reviewed 31..35: they become the earlier context of the next batch.
+    await database().query(
+      "UPDATE memory_review_lanes SET processed_through_sequence = 35 WHERE conversation_id = $1",
+      [fixture.conversationId],
+    );
+    await replyTo(fixture.conversationId, 31, 30);
+    await replyTo(fixture.conversationId, 32, 31);
+    await observe(fixture, 36, 85);
+
+    const [next] = await claim(new Date());
+    expect(next?.entries[0]?.sequenceId).toBe("36");
+    const prompt = next?.prompt ?? "";
+    const preceding = prompt.slice(
+      prompt.indexOf("<preceding_context>"),
+      prompt.indexOf("</preceding_context>"),
+    );
+    expect(preceding).toContain("Сообщение памяти 31");
+    expect(preceding.match(/"replyToName"/gu)).toHaveLength(1);
   });
 
   it("starts a topic first seen while review was off at its end", async () => {

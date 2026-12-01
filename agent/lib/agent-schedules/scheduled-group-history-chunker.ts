@@ -26,6 +26,9 @@ export interface ScheduledGroupHistoryEntry {
   contentPart?: { index: number; total: number };
   displayName: string | null;
   kind: string;
+  /** Who the entry answers, named as the timeline names them (30 November 2026). */
+  replyToActor?: string;
+  replyToName?: string;
   replyToSequence: string | null;
   sentAt: string;
   sequence: string;

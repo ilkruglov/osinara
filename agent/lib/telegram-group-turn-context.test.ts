@@ -357,6 +357,35 @@ describe("Telegram group turn context", () => {
     expect(result.durableMessage).not.toContain(`#${oldest - 1} `);
   });
 
+  // 30 November 2026: a reply line now names who it answers; the window estimate counts that name,
+  // or the window takes in more than its cap and the final budget pushes out older unseen entries.
+  it("counts the name a reply line adds when it fills the recent window", async () => {
+    const oldestShown = async (named: boolean) => {
+      const deps = dependencies("90");
+      deps.journal.listRecent.mockResolvedValue(
+        Array.from({ length: 12 }, (_, index) => ({
+          ...entry(String(90 + index), "r".repeat(200)),
+          replyToSequenceId: "1",
+          ...(named
+            ? {
+                replyToSpeaker: {
+                  actorKind: "user" as const,
+                  senderDisplayName: "Очень длинное имя участника чата",
+                  senderUsername: "very_long_username_of_member",
+                },
+              }
+            : {}),
+        })),
+      );
+      const result = await createTelegramGroupTurnContextPreparer(deps)(input);
+      return Math.min(
+        ...[...result.durableMessage.matchAll(/^#(\d+) \[/gmu)].map((match) => Number(match[1])),
+      );
+    };
+
+    expect(await oldestShown(true)).toBeGreaterThan(await oldestShown(false));
+  });
+
   it("counts the left-out text of a shortened entry in characters, not UTF-16 units", async () => {
     const deps = dependencies("90");
     // Twenty past the cap: 40 UTF-16 units left out, counted as 20 (one past it would not be cut).

@@ -8,7 +8,10 @@
  * - `formatExistingMemoryForReview`: renders already stored claims as untrusted data.
  * - `formatInteractiveMemoryReviewSelection`: identifies review sources in a merged timeline.
  */
-import type { TelegramGroupJournalEntry } from "../telegram-group-journal-context.js";
+import {
+  timelineSpeakerName,
+  type TelegramGroupJournalEntry,
+} from "../telegram-group-journal-context.js";
 import { escapeUntrustedContextJson } from "../untrusted-context-json.js";
 
 export const MEMORY_REVIEW_INSTRUCTIONS = `
@@ -40,17 +43,28 @@ export const MEMORY_REVIEW_INSTRUCTIONS = `
 Нить создавай только при сильном сигнале: длительная цель, будущие обновления, незакрытый вопрос, многошаговый проект или однозначное продолжение существующего процесса. Одиночное наблюдение сохраняй без нити.
 `.trim();
 
+function reviewActor(actorKind: TelegramGroupJournalEntry["actorKind"]): string {
+  // A channel post is not Mia's: "assistant" is her own message only (30 November 2026).
+  return actorKind === "agent_self"
+    ? "assistant"
+    : actorKind === "telegram_bot"
+      ? "bot"
+      : actorKind === "telegram_channel"
+        ? "channel"
+        : "user";
+}
+
 function reviewEntry(entry: TelegramGroupJournalEntry) {
+  const target = entry.replyToSpeaker;
   return {
-    actor:
-      entry.actorKind === "user"
-        ? "user"
-        : entry.actorKind === "telegram_bot"
-          ? "bot"
-          : "assistant",
+    actor: reviewActor(entry.actorKind),
     messageKind: entry.messageKind,
     messageThreadId: entry.messageThreadId,
     replyToSequence: entry.replyToSequenceId,
+    // Who a reply answers, also when that message is outside the batch (30 November 2026).
+    ...(target
+      ? { replyToActor: reviewActor(target.actorKind), replyToName: timelineSpeakerName(target) }
+      : {}),
     senderDisplayName: entry.senderDisplayName,
     senderUsername: entry.senderUsername,
     sentAt: entry.sentAt,

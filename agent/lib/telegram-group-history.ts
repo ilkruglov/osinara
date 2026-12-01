@@ -13,6 +13,7 @@ import type {
   TelegramGroupJournalRepository,
 } from "./telegram-group-journal-repository.js";
 import { visibleTelegramTimelineEntry } from "./telegram-attachment-reference-access.js";
+import { replyTargetFields, timelineActorTag } from "./telegram-group-journal-context.js";
 import type { loadCurrentExternalGroupCapabilities } from "./tool-policy/external-group-live-policy.js";
 
 const DEFAULT_HISTORY_LIMIT = 25;
@@ -113,11 +114,13 @@ export async function searchTelegramGroupHistory(
       const visibleEntry = visibleTelegramTimelineEntry(entry, attachmentReferenceAccess);
       return {
         ...(visibleEntry.attachment === undefined ? {} : { attachment: visibleEntry.attachment }),
-        actor: entry.actorKind === "agent_self" ? "[agent:self]" : "[user]",
+        actor: `[${timelineActorTag(entry.actorKind)}]`,
         content: entry.contentText,
         displayName: entry.senderDisplayName,
         kind: entry.messageKind,
         replyToSequence: entry.replyToSequenceId,
+        // Named as the timeline names them: who an entry answers is not left to be looked up.
+        ...(entry.replyToSpeaker ? replyTargetFields(entry.replyToSpeaker) : {}),
         sentAt: entry.sentAt,
         sequence: entry.sequenceId,
         ...(entry.senderTag ? { tag: entry.senderTag } : {}),
