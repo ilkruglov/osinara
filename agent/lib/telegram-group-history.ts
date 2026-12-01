@@ -17,6 +17,14 @@ import { replyTargetFields, timelineActorTag } from "./telegram-group-journal-co
 import type { loadCurrentExternalGroupCapabilities } from "./tool-policy/external-group-live-policy.js";
 
 const DEFAULT_HISTORY_LIMIT = 25;
+/**
+ * Follows the data of every history result the model reads (`list_group_history`,
+ * `read_scheduled_group_history`; after a progress notice the wrapper appends its own field):
+ * the same rule in the system prompt lost to the data, and summaries cited a record number after
+ * nearly every point (2 December 2026).
+ */
+export const HISTORY_NUMBERS_NOTE =
+  "Номера sequence служебные: в ответе людям их не пиши, на запись ссылайся автором и временем.";
 
 export type TelegramGroupHistoryAuthorization =
   | { familyId: null; groupId: string; groupType: "family_private" }
@@ -128,5 +136,7 @@ export async function searchTelegramGroupHistory(
       };
     }),
     nextBeforeSequence: result.nextBeforeSequence,
+    // At the end of the data; after a progress notice the wrapper still appends its own field.
+    note: HISTORY_NUMBERS_NOTE,
   };
 }

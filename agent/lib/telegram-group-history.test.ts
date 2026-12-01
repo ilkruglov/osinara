@@ -15,6 +15,7 @@ import listGroupHistory from "./tools/list_group_history.js";
 import { AppError } from "./app-error.js";
 import { modeInstructions } from "./prompt/mode-instructions.js";
 import {
+  HISTORY_NUMBERS_NOTE,
   requireTelegramGroupHistoryAuthorization,
   searchTelegramGroupHistory,
 } from "./telegram-group-history.js";
@@ -263,6 +264,24 @@ describe("Telegram group history", () => {
     });
     expect(result.entries[1]).not.toHaveProperty("replyToName");
     expect(result.entries[1]).not.toHaveProperty("replyToActor");
+  });
+
+  // 2 December 2026: a summary written from this result cited a sequence after nearly every point;
+  // the rule in the system prompt lost to the data, so the reminder rides last in the result.
+  it("ends the result with a reminder that sequence numbers are not for people", async () => {
+    const repository = {
+      search: vi.fn().mockResolvedValue({ entries: [], nextBeforeSequence: null }),
+    };
+
+    const result = await searchTelegramGroupHistory(
+      repository,
+      {},
+      context({ groupId: "group-1", groupType: "family_private" }),
+      vi.fn(),
+    );
+
+    expect(Object.keys(result).at(-1)).toBe("note");
+    expect(result.note).toBe(HISTORY_NUMBERS_NOTE);
   });
 
   it("keeps only attachment classes allowed by the current external policy", async () => {

@@ -14,6 +14,7 @@ vi.mock("./agent-schedules/scheduled-group-history-snapshot-repository.js", () =
   scheduledGroupHistorySnapshotRepository: { readChunk },
 }));
 
+import { HISTORY_NUMBERS_NOTE } from "./telegram-group-history.js";
 import readScheduledGroupHistory from "./tools/read_scheduled_group_history.js";
 
 function principal(attributes: Record<string, unknown>) {
@@ -59,6 +60,23 @@ describe("read_scheduled_group_history", () => {
     await readScheduledGroupHistory.execute({}, context(scheduledAttributes()));
 
     expect(readChunk).toHaveBeenCalledWith({ cursor: null, groupId: "group-1", runId: "run-1" });
+  });
+
+  // 2 December 2026: a summary from history cited record numbers after nearly every point; the
+  // reminder rides with the data, the same one list_group_history ends with.
+  it("ends the chunk with the reminder that record numbers are not for people", async () => {
+    readChunk.mockResolvedValue({ done: false, nextCursor: "cursor-2", timeline: "timeline" });
+
+    const result = await readScheduledGroupHistory.execute({}, context(scheduledAttributes()));
+
+    expect(Object.keys(result).at(-1)).toBe("note");
+    // The chunk itself stays whole: without the cursor the run could not read the next page.
+    expect(result).toEqual({
+      done: false,
+      nextCursor: "cursor-2",
+      note: HISTORY_NUMBERS_NOTE,
+      timeline: "timeline",
+    });
   });
 
   it("rejects an ordinary external turn before repository access", async () => {

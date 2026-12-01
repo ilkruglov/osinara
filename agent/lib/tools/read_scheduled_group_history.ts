@@ -10,6 +10,7 @@ import { z } from "zod";
 import { AppError } from "../app-error.js";
 import { scheduledGroupHistoryAccess } from "../agent-schedules/scheduled-group-history-context.js";
 import { scheduledGroupHistorySnapshotRepository } from "../agent-schedules/scheduled-group-history-snapshot-repository.js";
+import { HISTORY_NUMBERS_NOTE } from "../telegram-group-history.js";
 
 export default defineTool({
   description: [
@@ -26,10 +27,11 @@ export default defineTool({
         "Снимок истории доступен только внутри его запланированного запуска",
       );
     }
-    return await scheduledGroupHistorySnapshotRepository.readChunk({
+    const chunk = await scheduledGroupHistorySnapshotRepository.readChunk({
       cursor: input.cursor ?? null,
       groupId: authorization.groupId,
       runId: authorization.runId,
     });
+    return { ...chunk, note: HISTORY_NUMBERS_NOTE };
   },
 });
