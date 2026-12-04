@@ -320,6 +320,40 @@ describeWithDatabase("telegramIngressRepository", () => {
     expect(ignored.rows).toEqual([{ update_id: "1014" }]);
   });
 
+  // Plan 2026-12-03, part 2: PDF, Word and PowerPoint reach an external group's model only with its
+  // documents right, decided before anything is downloaded.
+  it("accepts office documents only for an external group with the documents right", async () => {
+    const family = await database().query<{ id: string }>(
+      "INSERT INTO families (name) VALUES ('External documents family') RETURNING id",
+    );
+    await database().query(
+      `INSERT INTO telegram_groups
+         (family_id, telegram_chat_id, title, type, message_mode, tool_allowlist)
+       VALUES
+         ($1, '-100-docs', 'Documents group', 'external', 'addressed_only', ARRAY['read_documents']),
+         ($1, '-100-no-docs', 'No documents group', 'external', 'addressed_only',
+           ARRAY['inspect_workspace_image'])`,
+      [family.rows[0]!.id],
+    );
+
+    await expect(
+      telegramIngressRepository.acceptMedia({
+        chatId: "-100-docs",
+        chatType: "supergroup",
+        mediaKind: "office_document_candidate",
+        updateId: "1031",
+      }),
+    ).resolves.toBe(true);
+    await expect(
+      telegramIngressRepository.acceptMedia({
+        chatId: "-100-no-docs",
+        chatType: "supergroup",
+        mediaKind: "office_document_candidate",
+        updateId: "1032",
+      }),
+    ).resolves.toBe(false);
+  });
+
   it("accepts text-document candidates only for an external group with attachment import enabled", async () => {
     const family = await database().query<{ id: string }>(
       "INSERT INTO families (name) VALUES ('External text attachment family') RETURNING id",

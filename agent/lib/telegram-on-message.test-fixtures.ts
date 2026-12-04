@@ -15,6 +15,7 @@ import { vi } from "vitest";
 import type { TelegramGroupJournalEntry } from "./telegram-group-journal-context.js";
 import type { PreparedTelegramGroupTurnContext } from "./telegram-group-turn-context.js";
 import { createTelegramMemoryContextBuilder } from "./telegram-turn-memory-context.js";
+import type { TurnDocumentSource, TurnDocuments } from "./attachments/telegram-turn-documents.js";
 import type { TurnImageSource, TurnImages } from "./attachments/telegram-turn-images.js";
 
 export const BOT_USERNAME = "osinara_bot";
@@ -195,6 +196,19 @@ export function repositories() {
       view: vi.fn<
         (auth: unknown, location: unknown) => Promise<{ base64: string; mediaType: string } | null>
       >(async () => null),
+    },
+    turnDocuments: {
+      allowedInExternalGroup: vi.fn<
+        (group: { familyId: string; groupId: string }) => Promise<boolean>
+      >(async () => true),
+      enabled: false as boolean,
+      load: vi.fn<
+        (
+          sources: readonly TurnDocumentSource[],
+          sessionId: string,
+          allowed?: () => Promise<boolean>,
+        ) => Promise<TurnDocuments>
+      >(async () => ({ documents: [], refused: [] })),
     },
     whisper: {
       close: vi.fn().mockResolvedValue(undefined),

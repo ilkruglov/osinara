@@ -41,7 +41,9 @@ const CORE_CHARACTER_BUDGET = 13_100;
 // +200 on 16 October 2026: the absolute swearing ban moved from the core into the trusted zones.
 // +200 on 3 December 2026: the image contract says the model sees the photo of the current message
 // itself and opens others with a tool that returns the image (no separate vision call any more).
-const PRIVATE_CHARACTER_BUDGET = 16_500;
+// +300 on 4 December 2026: PDF, Word and PowerPoint of the current message and its reply are in the
+// request whole (DeepSeek Files API), read without a skill (measured 16 693).
+const PRIVATE_CHARACTER_BUDGET = 16_800;
 // Raised by 400 on 5 September 2026 for the memory selection criterion and slot guidance, then by
 // 300 on 6 September for the addressing section with the explicit silence directive, then by
 // 300 the same day for the pending-messages rule in that section, then by 200 on 7 September for
@@ -56,7 +58,8 @@ const PRIVATE_CHARACTER_BUDGET = 16_500;
 // +400 on 30 November 2026: a long summary reads history in pages up to ~300 entries and names the
 // range it read; the current request is only in the last message block of the session.
 // +200 on 3 December 2026: the same image contract (the model sees images itself).
-const FAMILY_CHARACTER_BUDGET = 19_000;
+// +300 on 4 December 2026: the same documents rule (measured 19 270).
+const FAMILY_CHARACTER_BUDGET = 19_300;
 // Raised by 400 on 6 September 2026 for the addressing section with the explicit silence directive,
 // then by 2 200 on 7 September for the participants section ported from upstream v0.21.2: opinions
 // about behaviour on request, comparisons by a stated criterion, no diagnoses, no template refusal,
@@ -80,7 +83,10 @@ const EXTERNAL_CHARACTER_BUDGET = 15_100;
 // after vision named two memes as fact; measured 25 772).
 // +600 on 30 November 2026 (noisy groups): the paged long-summary sentence, a named scope done in
 // full, search before "there is no such thing", the current request only in the last block.
-const EXTERNAL_WORST_CASE_CHARACTER_BUDGET = 26_400;
+// +200 on 4 December 2026: the purpose line of the documents grant (plan 2026-12-03, part 2;
+// measured 26 503); +300 the same day for its section: the documents are in the request whole,
+// and one not there is not retold from its name (measured 26 829).
+const EXTERNAL_WORST_CASE_CHARACTER_BUDGET = 26_900;
 // Raised by 300 on 5 September 2026 for the two analyst skill lines in the external grant block,
 // then by 600 the same day for the memory policy (used-memory directive, selection criterion),
 // then by 300 for the owner's rule on mild, self-invented swearing in the core, then by 300 on

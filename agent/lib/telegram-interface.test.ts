@@ -6,7 +6,12 @@
  * - Policy updates disclose the complete replacement policy and non-disconnection warning.
  * - Freeform prompts and terminal errors use clear Russian text.
  */
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+
 import { describe, expect, it } from "vitest";
+
+import { AppError } from "./app-error.js";
 
 import {
   formatTelegramSessionFailure,
@@ -588,6 +593,42 @@ describe("Telegram interface localization", () => {
       isUnrecoverableHistoryFailure({ code: "MODEL_CALL_FAILED", details: { errorId: "x" } }),
     ).toBe(false);
     expect(formatTelegramTurnFailure(data)).toContain("следующее сообщение начнёт новый контекст");
+  });
+
+  // Plan 2026-12-03, part 2: a document in the history that the provider no longer has, or that the
+  // configured protocol cannot send, fails every later call of the session the same way.
+  it("treats a history naming a document the model cannot have as unrecoverable", () => {
+    const failure = (message: string) => ({
+      code: "MODEL_CALL_FAILED",
+      details: { errorId: "x", message },
+    });
+
+    expect(
+      isUnrecoverableHistoryFailure(
+        failure("AppError: AGENT_MODEL_DOCUMENT_GONE: DeepSeek больше не хранит документ"),
+      ),
+    ).toBe(true);
+    expect(
+      isUnrecoverableHistoryFailure(
+        failure("AppError: AGENT_MODEL_DOCUMENT_UNSUPPORTED: модель не принимает документы"),
+      ),
+    ).toBe(true);
+    expect(
+      isUnrecoverableHistoryFailure(failure("AppError: AGENT_MODEL_REQUEST_INVALID: формат")),
+    ).toBe(false);
+  });
+
+  // Eve's catalog replaces a known AI SDK error with a generic description (`summarizeKnownError`,
+  // `vendor/eve/dist/src/harness/semantic-errors/`); an AppError of ours keeps its code.
+  it("keeps the codes of a lost or unsupported document out of Eve's error catalog", async () => {
+    const url = pathToFileURL(resolve("vendor/eve/dist/src/harness/semantic-errors/index.js")).href;
+    const { summarizeKnownError } = (await import(url)) as {
+      summarizeKnownError(error: unknown): unknown;
+    };
+
+    for (const code of ["AGENT_MODEL_DOCUMENT_GONE", "AGENT_MODEL_DOCUMENT_UNSUPPORTED"]) {
+      expect(summarizeKnownError(new AppError(code, "документ"))).toBeNull();
+    }
   });
 
   it("keeps generic model failures from exposing internals", () => {

@@ -101,7 +101,7 @@ const DENIED_TOOL_INPUT = z.record(z.string(), z.unknown());
 
 type DirectExternalToolName = Exclude<
   ExternalGroupToolName,
-  `manage_memory.${string}` | `manage_memory_thread.${string}`
+  `manage_memory.${string}` | `manage_memory_thread.${string}` | "read_documents"
 >;
 
 const EXTERNAL_IMAGE_PATH_MAX_LENGTH = 512;
@@ -389,6 +389,8 @@ function buildExternalToolSurface(
     // A granted image sender still needs its live check, which `GRANTED_BY` resolves.
     if (capability.startsWith("manage_memory.")) continue;
     if (capability.startsWith("manage_memory_thread.")) continue;
+    // Documents come into the request; the grant has no tool of its own.
+    if (capability === "read_documents") continue;
     if (!isExternalGroupToolName(capability)) continue;
     const definition = EXTERNAL_DIRECT_TOOLS[capability as DirectExternalToolName];
     if (definition === undefined) continue;

@@ -156,6 +156,15 @@ describe("external group tool surface", () => {
     }
   });
 
+  // Plan 2026-12-03, part 2: the right to have documents read is a grant without a tool; the
+  // documents come in the request, so it adds no descriptor.
+  it("accepts the documents right and emits no tool for it", () => {
+    expect(EXTERNAL_GROUP_TOOL_NAMES).toContain("read_documents");
+    expect(names({ capabilities: new Set(["read_documents"]), environment: "external" })).toEqual(
+      names({ capabilities: new Set(), environment: "external" }),
+    );
+  });
+
   it("emits local search only for trusted modes and an interactive external grant", () => {
     expect(
       names({

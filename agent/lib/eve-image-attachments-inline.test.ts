@@ -46,6 +46,12 @@ describe("Eve attachment staging", () => {
       writeBinaryFile: vi.fn(async () => undefined),
     };
     const image = new Uint8Array([0xff, 0xd8, 0xff, 0xe0]);
+    const documentReference = {
+      data: { reference: { openai: "file-api-1" }, type: "reference" },
+      filename: "contract.pdf",
+      mediaType: "application/pdf",
+      type: "file",
+    };
     const text = new TextEncoder().encode("заметка");
 
     const staged = await stageAttachmentsForAdapter(
@@ -53,12 +59,15 @@ describe("Eve attachment staging", () => {
         { text: "что на фото?", type: "text" },
         { data: image, filename: "photo.jpg", mediaType: "image/jpeg", type: "file" },
         { data: text, filename: "note.txt", mediaType: "text/plain", type: "file" },
+        documentReference,
       ],
       sandbox,
       {},
     );
 
     expect(staged[1]).toMatchObject({ data: image, mediaType: "image/jpeg", type: "file" });
+    // A document referenced by its DeepSeek file id has no bytes to stage (plan 2026-12-03, part 2).
+    expect(staged[3]).toEqual(documentReference);
     expect(sandbox.writeBinaryFile).toHaveBeenCalledTimes(1);
     expect(sandbox.writeBinaryFile).toHaveBeenCalledWith(
       expect.objectContaining({ path: expect.stringContaining("note.txt") }),

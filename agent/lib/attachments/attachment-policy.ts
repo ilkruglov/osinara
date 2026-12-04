@@ -59,6 +59,36 @@ export function isReadableTextDocumentCandidate(input: {
   return EXTERNAL_TEXT_EXTENSION_MEDIA_TYPES[extension] !== undefined;
 }
 
+/** PDF, Word and PowerPoint the model reads in its own request (plan 2026-12-03, part 2). */
+const OFFICE_DOCUMENT_EXTENSIONS: ReadonlySet<string> = new Set([
+  ".doc",
+  ".docx",
+  ".pdf",
+  ".ppt",
+  ".pptx",
+]);
+const OFFICE_DOCUMENT_MEDIA_TYPES: ReadonlySet<string> = new Set([
+  "application/msword",
+  "application/pdf",
+  "application/vnd.ms-powerpoint",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+]);
+
+/** A Telegram document named or declared as one; its bytes decide later (`document-pages.ts`). */
+export function isOfficeDocumentCandidate(input: {
+  fileName?: string;
+  kind: "document" | "photo";
+  mediaType?: string;
+}): boolean {
+  if (input.kind !== "document") return false;
+  const extension = input.fileName ? extname(input.fileName.normalize("NFKC")).toLowerCase() : "";
+  return (
+    OFFICE_DOCUMENT_EXTENSIONS.has(extension) ||
+    OFFICE_DOCUMENT_MEDIA_TYPES.has(input.mediaType?.toLowerCase() ?? "")
+  );
+}
+
 function textRequired(): AppError {
   return new AppError(
     "AGENT_ATTACHMENT_TEXT_REQUIRED",

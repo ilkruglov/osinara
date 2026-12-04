@@ -128,6 +128,10 @@ export function createTelegramMessageHandler(repositories: TelegramMessageReposi
     const externalTextAttachmentAllowed =
       mediaKind === "text_document_candidate" &&
       externalAllowlist?.has("import_telegram_attachment") === true;
+    // Read in the model's own request (`preparedTurnDocuments`), not through a tool: no reference.
+    const externalDocumentAllowed =
+      mediaKind === "office_document_candidate" &&
+      externalAllowlist?.has("read_documents") === true;
     let journalDuplicate = false;
     let inboundTimeline: Awaited<
       ReturnType<TelegramMessageRepositories["journal"]["record"]>
@@ -143,7 +147,8 @@ export function createTelegramMessageHandler(repositories: TelegramMessageReposi
         group.type !== "family_private" &&
         mediaKind !== "none" &&
         !externalImageAllowed &&
-        !externalTextAttachmentAllowed
+        !externalTextAttachmentAllowed &&
+        !externalDocumentAllowed
       ) {
         return null;
       }

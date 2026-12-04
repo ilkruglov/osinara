@@ -36,6 +36,11 @@ import {
   unavailableImagesContext,
   type TurnImages,
 } from "./attachments/telegram-turn-images.js";
+import {
+  documentsContext,
+  turnDocumentParts,
+  type TurnDocuments,
+} from "./attachments/telegram-turn-documents.js";
 
 /**
  * Eve 0.40 answers an open question with the raw reply text and drops the prepared envelope
@@ -95,6 +100,8 @@ export function buildTelegramTurnResult(input: {
   timelineEntryId: string;
   timezone: string | null;
   turnContext: PreparedTelegramGroupTurnContext;
+  /** Documents of the current message and its reply target, named by id in the request. */
+  turnDocuments: TurnDocuments;
   /** Photos of the current message and its reply target the model sees in its own request. */
   turnImages: TurnImages;
   turnStartedAt: Date;
@@ -114,6 +121,8 @@ export function buildTelegramTurnResult(input: {
   const answersOpenQuestion = envelopeReplacedByReplyText(input.message, input.replyHandling);
   const missingImages = unavailableImagesContext(input.turnImages);
   if (missingImages !== null) context.push(missingImages);
+  const missingDocuments = documentsContext(input.turnDocuments);
+  if (missingDocuments !== null) context.push(missingDocuments);
   if (input.pendingDelivery) context.push(input.pendingDelivery.context);
   if (input.shownDuringTurn) context.push(alreadySeenTurnContext(input.shownDuringTurn));
   if (input.shownEarlierInSeries)
@@ -197,7 +206,11 @@ export function buildTelegramTurnResult(input: {
     },
     context,
     continuationToken: input.appSession.continuationToken,
-    message: turnMessageContent(input.turnContext.durableMessage, input.turnImages.images),
+    message: turnMessageContent(
+      input.turnContext.durableMessage,
+      input.turnImages.images,
+      turnDocumentParts(input.turnDocuments.documents),
+    ),
     ...(input.replyHandling === undefined ? {} : { replyHandling: input.replyHandling }),
     // A forward answering Mia's question: Eve answers with this text, the mark of the forward kept.
     ...(forward !== null && answersOpenQuestion

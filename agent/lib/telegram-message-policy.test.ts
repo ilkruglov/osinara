@@ -338,22 +338,42 @@ describe("classifyTelegramInboundMedia", () => {
     expect(classifyTelegramInboundMedia(message)).toBe("image_document_candidate");
   });
 
-  it("rejects a document without an image declaration or recognized static image extension", () => {
+  it("rejects a document that is no image, readable text or office document", () => {
     expect(
       classifyTelegramInboundMedia({
         attachments: [
           {
             fileId: "document",
-            fileName: "report.pdf",
+            fileName: "archive.zip",
             kind: "document",
-            mediaType: "application/pdf",
+            mediaType: "application/zip",
           },
         ],
         raw: {
-          document: { file_id: "document", file_name: "report.pdf", mime_type: "application/pdf" },
+          document: { file_id: "document", file_name: "archive.zip", mime_type: "application/zip" },
         },
       }),
     ).toBe("unsupported_media");
+  });
+
+  // Plan 2026-12-03, part 2: PDF, Word and PowerPoint the model reads in its own request; old DOC
+  // and PPT are candidates too, refused later by their bytes with an honest answer.
+  it.each([
+    ["application/pdf", "report.pdf"],
+    ["application/vnd.openxmlformats-officedocument.wordprocessingml.document", "Договор.DOCX"],
+    ["application/vnd.openxmlformats-officedocument.presentationml.presentation", "deck.pptx"],
+    ["application/msword", "old.doc"],
+    ["application/vnd.ms-powerpoint", "old.ppt"],
+    ["application/octet-stream", "scan.pdf"],
+  ])("classifies an office document declared as %s named %s", (mediaType, fileName) => {
+    expect(
+      classifyTelegramInboundMedia({
+        attachments: [{ fileId: "office-document", fileName, kind: "document", mediaType }],
+        raw: {
+          document: { file_id: "office-document", file_name: fileName, mime_type: mediaType },
+        },
+      }),
+    ).toBe("office_document_candidate");
   });
 
   it.each([
@@ -424,7 +444,8 @@ describe("classifyTelegramInboundMedia", () => {
             },
           },
         }),
-      ).toBe("unsupported_media");
+        // PDF and Word are office documents since 4 December 2026, still never readable text.
+      ).not.toBe("text_document_candidate");
     },
   );
 

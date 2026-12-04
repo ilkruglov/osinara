@@ -151,6 +151,25 @@ describe("isSeriesEligible", () => {
     expect(isSeriesEligible(update(overrides), BOT)).toBe(true);
   });
 
+  // Plan 2026-12-03, part 2: a document goes into the request of its own message's turn only; inside
+  // a series it would start no turn and never reach the model.
+  it("keeps a PDF, Word or PowerPoint file out of a series", () => {
+    expect(
+      isSeriesEligible(
+        update({
+          document: {
+            file_id: "p",
+            file_name: "contract.pdf",
+            file_unique_id: "pu",
+            mime_type: "application/pdf",
+          },
+          text: undefined,
+        }),
+        BOT,
+      ),
+    ).toBe(false);
+  });
+
   // A forwarded post often ends with its channel's @name: those are the author's words, not the
   // sender's address to someone else (review, 26 November 2026).
   it("lets a forwarded post that names another account into a series", () => {

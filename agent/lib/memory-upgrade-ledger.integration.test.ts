@@ -190,6 +190,7 @@ const POST_V0101_MIGRATIONS = [
   "157_claim_evidence_recorded_by_backfill.sql",
   "158_workspace_operations_by_workspace.sql",
   "159_telegram_ingress_series_addressed.sql",
+  "160_conversation_session_files.sql",
 ] as const;
 
 const EXPECTED_R0_R7_TABLES = [

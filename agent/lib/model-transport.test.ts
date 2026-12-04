@@ -208,6 +208,86 @@ describe("createConfiguredLanguageModel", () => {
     error.mockRestore();
   });
 
+  // Plan 2026-12-03, part 2: the session's history names a document DeepSeek no longer has; only a
+  // new session recovers, so the failure gets a code of its own (probe P5, 4 December 2026).
+  it("names a document DeepSeek no longer has with a code of its own", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const model = createConfiguredLanguageModel({
+      apiKey: "model-secret",
+      fetch: async () =>
+        new Response(
+          JSON.stringify({
+            error: {
+              code: "invalid_request_error",
+              message:
+                "input[0].content[1]: the following file_ids do not exist or are not created under your account: file-api-efc1e5e6 (request_id: 50d0e0dd)",
+              type: "invalid_request_error",
+            },
+          }),
+          { headers: { "content-type": "application/json" }, status: 400 },
+        ),
+      maxOutputTokens: 1_000,
+      modelId: "deepseek-flash",
+      transport: {
+        baseUrl: "https://api.deepseek.com",
+        protocol: "deepseek-responses",
+        reasoning: { effort: "low" },
+      },
+    });
+
+    await expect(
+      model.doGenerate({
+        prompt: [{ content: [{ text: "Проверка", type: "text" }], role: "user" }],
+      } as LanguageModelV4CallOptions),
+    ).rejects.toMatchObject({ code: "AGENT_MODEL_DOCUMENT_GONE" });
+    error.mockRestore();
+  });
+
+  // Repeat review of part 2, 4 December 2026: after a switch to another protocol the AI SDK refuses
+  // a document reference, and Eve's error catalog replaces that error with a generic "capability
+  // not supported", so the channel could not tell it from any other and never rotated the session.
+  it("refuses a document reference on a protocol other than Responses with a code of its own", async () => {
+    const fetch = vi.fn();
+    const reference = {
+      content: [
+        { text: "что в договоре?", type: "text" },
+        {
+          data: { reference: { openai: "file-api-1" }, type: "reference" },
+          mediaType: "application/pdf",
+          type: "file",
+        },
+      ],
+      role: "user",
+    };
+    for (const transport of [
+      {
+        baseUrl: "https://api.deepseek.com",
+        protocol: "openai-chat-completions",
+        providerName: "deepseek",
+        reasoning: { effort: "high", format: "deepseek", type: "effort" },
+      },
+      {
+        authentication: "bearer",
+        baseUrl: "https://api.deepseek.com/anthropic",
+        protocol: "anthropic-messages",
+        reasoning: { mode: "adaptive", type: "enabled" },
+      },
+    ] as const) {
+      const model = createConfiguredLanguageModel({
+        apiKey: "model-secret",
+        fetch,
+        maxOutputTokens: 1_000,
+        modelId: "deepseek-flash",
+        transport,
+      });
+
+      await expect(
+        model.doGenerate({ prompt: [reference] } as unknown as LanguageModelV4CallOptions),
+      ).rejects.toMatchObject({ code: "AGENT_MODEL_DOCUMENT_UNSUPPORTED" });
+    }
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it("retries once with the fallback model when DeepSeek no longer knows the configured id", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const bodies: string[] = [];

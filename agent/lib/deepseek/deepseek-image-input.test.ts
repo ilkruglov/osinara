@@ -3,6 +3,8 @@
  *
  * Constructs covered:
  * - An image file part of the user message (a photo of the current message or its reply target).
+ * - A document referenced by its DeepSeek file id (plan 2026-12-03, part 2): `input_file` with
+ *   `file_id` in the user message, for Word as for PDF (a bare id string passes PDF only).
  * - An image a tool returned (`toModelOutput` content), through a real tool step of the AI SDK loop:
  *   the step's DeepSeek response is parsed and the next request carries the image in the
  *   function output. The first version built that history by hand (review, 4 December 2026).
@@ -115,6 +117,28 @@ describe("images in the DeepSeek request", () => {
 
     expect(body.input[0]).toMatchObject({
       content: expect.arrayContaining([{ image_url: IMAGE_URL, type: "input_image" }]),
+      role: "user",
+    });
+  });
+
+  it("sends a document referenced by its file id as input_file", async () => {
+    const body = await requestBody([
+      {
+        content: [
+          { text: "что в договоре?", type: "text" },
+          {
+            data: { reference: { openai: "file-api-1" }, type: "reference" },
+            filename: "contract.docx",
+            mediaType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            type: "file",
+          },
+        ],
+        role: "user",
+      },
+    ]);
+
+    expect(body.input[0]).toMatchObject({
+      content: expect.arrayContaining([{ file_id: "file-api-1", type: "input_file" }]),
       role: "user",
     });
   });

@@ -12,6 +12,7 @@ import { SESSION_GROUP_ROTATION_LOCK_HASH_SEED, SESSION_RETENTION_DAYS } from ".
 import { AppError } from "../app-error.js";
 import { database } from "../database.js";
 import { continuationTokenForGeneration, sessionRotationReason } from "./session-policy.js";
+import { sessionDocuments } from "./session-file-repository.js";
 import { sessionRouteRepository, upsertSessionRoute } from "./session-route-repository.js";
 import { isCurrentEveSession } from "./session-eve-event.js";
 import { sessionLifecycleEventRepository } from "./session-lifecycle-event-repository.js";
@@ -383,6 +384,7 @@ export const sessionRepository = {
         ? null
         : sessionRotationReason({
             completedTurns: current.completed_turns,
+            documents: await sessionDocuments(client, current.id),
             lastActivityAt: current.last_activity_at,
             now: input.now,
             pendingOperation: current.pending_operation,
@@ -395,9 +397,13 @@ export const sessionRepository = {
       return {
         continuationToken: current.continuation_token,
         generation: current.generation,
-        // A requested clean context and a month-old thread carry nothing over.
+        // A requested clean context and a month-old thread carry nothing over; a thread that ran
+        // out of turns or of room for documents goes on.
         handoff:
-          rotationReason === "turns" && predecessor.kind === "canonical"
+          (rotationReason === "turns" ||
+            rotationReason === "documents" ||
+            rotationReason === "document_age") &&
+          predecessor.kind === "canonical"
             ? { retiredSessionStartedAt: predecessor.started_at }
             : null,
         id: current.id,

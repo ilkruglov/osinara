@@ -158,6 +158,15 @@ export const telegramIngressRepository: TelegramIngressRepository = {
         await client.query("COMMIT");
         return true;
       }
+      // PDF, Word and PowerPoint the model reads in its request (plan 2026-12-03, part 2).
+      if (
+        policy?.type === "external" &&
+        input.mediaKind === "office_document_candidate" &&
+        externalAllowlist?.has("read_documents") === true
+      ) {
+        await client.query("COMMIT");
+        return true;
+      }
       // A refused photo of a post that still has text leaves no tombstone: the text is queued.
       if (!input.textFallback) await insertIgnoredMedia(client, input.updateId);
       await client.query("COMMIT");

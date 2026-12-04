@@ -150,7 +150,18 @@ export declare const sessionInboxWireV1Schema: z.ZodDiscriminatedUnion<
                           >,
                           z.ZodObject<
                             {
-                              data: z.ZodCustom<URL | DataContent, URL | DataContent>;
+                              data: z.ZodUnion<
+                                readonly [
+                                  z.ZodCustom<URL | DataContent, URL | DataContent>,
+                                  z.ZodObject<
+                                    {
+                                      reference: z.ZodRecord<z.ZodString, z.ZodString>;
+                                      type: z.ZodLiteral<"reference">;
+                                    },
+                                    z.core.$strict
+                                  >,
+                                ]
+                              >;
                               filename: z.ZodOptional<z.ZodString>;
                               mediaType: z.ZodString;
                               providerOptions: z.ZodOptional<
@@ -374,7 +385,18 @@ export declare const sessionInboxWireV1Schema: z.ZodDiscriminatedUnion<
                           >,
                           z.ZodObject<
                             {
-                              data: z.ZodCustom<URL | DataContent, URL | DataContent>;
+                              data: z.ZodUnion<
+                                readonly [
+                                  z.ZodCustom<URL | DataContent, URL | DataContent>,
+                                  z.ZodObject<
+                                    {
+                                      reference: z.ZodRecord<z.ZodString, z.ZodString>;
+                                      type: z.ZodLiteral<"reference">;
+                                    },
+                                    z.core.$strict
+                                  >,
+                                ]
+                              >;
                               filename: z.ZodOptional<z.ZodString>;
                               mediaType: z.ZodString;
                               providerOptions: z.ZodOptional<

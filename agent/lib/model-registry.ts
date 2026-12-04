@@ -4,6 +4,8 @@
  * Exports:
  * - `primaryModel`: configured protocol-native text model for the Eve agent loop.
  * - `primaryReadsImages`: the primary model sees images in its own request.
+ * - `deepSeekFiles`: DeepSeek's Files API for documents the model reads in its request, only on the
+ *   Responses protocol (plan 2026-12-03, part 2); null on another protocol.
  * - `browserWorkerModel`: the primary model at low reasoning effort for the browser worker, whose
  *   steps are one action each and whose latency is what a person waits through.
  * - `sessionHandoffModel`: the primary model without reasoning for the summary a rotating session
@@ -16,6 +18,7 @@
  */
 import { createGroq } from "@ai-sdk/groq";
 
+import { createDeepSeekFilesClient } from "./deepseek/deepseek-files.js";
 import { modelProviderConfig } from "./model-provider-config.js";
 import type { ModelProviderConfig } from "./model-provider-config-schema.js";
 import { createConfiguredLanguageModel } from "./model-transport.js";
@@ -36,6 +39,18 @@ const visionConfig = modelProviderConfig.agent.models.vision;
  * vision over all three of its protocols (api-docs.deepseek.com/guides/vision, 3 December 2026).
  */
 export const primaryReadsImages = visionConfig.supportsImageInput;
+
+/**
+ * Documents go to the request by `input_file`, verified on DeepSeek's Responses API only (probe P4,
+ * 3 December 2026; plan 2026-12-03, part 2).
+ */
+export const deepSeekFiles =
+  modelProviderConfig.agent.transport.protocol === "deepseek-responses"
+    ? createDeepSeekFilesClient({
+        apiKey: agentModelApiKey,
+        baseUrl: modelProviderConfig.agent.transport.baseUrl,
+      })
+    : null;
 
 // Voice is an explicit optional capability and never falls back to the agent transport.
 export const voiceTranscriptionModel =

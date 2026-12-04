@@ -64,7 +64,8 @@ export function isSeriesEligible(update: TelegramUpdate, botUsername: string): b
   if (!message.from || Object.hasOwn(message.raw, "sender_chat")) return false;
   if (Object.hasOwn(message.raw, "voice")) return false;
   const media = classifyTelegramInboundMedia(message);
-  if (media === "unsupported_media") return false;
+  // A PDF, Word or PowerPoint file goes into its own turn's request (plan 2026-12-03, part 2).
+  if (media === "unsupported_media" || media === "office_document_candidate") return false;
   const text = telegramMessageText(message).trim();
   if (media === "none" && !text) return false;
   if (isTelegramSlashCommand(text)) return false;

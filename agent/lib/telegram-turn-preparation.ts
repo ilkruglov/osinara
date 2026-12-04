@@ -27,7 +27,6 @@ import { logProcessMemory } from "./process-memory.js";
 import { groupCanonicalContinuationToken } from "./sessions/group-canonical-token.js";
 import type { bindTelegramConversationTimeline } from "./telegram-conversation-timeline.js";
 import type { TelegramAttachmentReference } from "./telegram-group-journal-context.js";
-import type { PreparedTelegramGroupTurnContext } from "./telegram-group-turn-context.js";
 import { telegramSenderTag, type TelegramInboundActor } from "./telegram-inbound-actor.js";
 import { telegramForwardMarker, withForwardMarker } from "./telegram-message-policy.js";
 import type { TelegramSeriesMarker } from "./telegram-message-series.js";
@@ -48,16 +47,12 @@ import type { TelegramReplyAuthorizationResult } from "./telegram-reply-authoriz
 import { telegramBaseContinuationToken } from "./telegram-reply-routing.js";
 import { telegramReplyTargetProjection } from "./telegram-reply-target-snapshot.js";
 import { unseenAttachmentReferences, unseenFileMessageIds } from "./telegram-series-attachments.js";
-import { buildTelegramTurnResult, envelopeReplacedByReplyText } from "./telegram-turn-result.js";
-import { telegramReplyAttachmentTarget } from "./telegram-reply-attachment.js";
+import { buildTelegramTurnResult } from "./telegram-turn-result.js";
 import {
-  replyImageTarget,
-  turnImageSources,
-  viewEarlierImages,
-  type TurnImages,
-} from "./attachments/telegram-turn-images.js";
-import type { WorkspaceImageLocation } from "./workspaces/workspace-image-source.js";
-import { isTelegramImageDocumentCandidate } from "./attachments/telegram-vision-attachment.js";
+  preparedTurnDocuments,
+  preparedTurnImages,
+  uniqueAttachments,
+} from "./telegram-turn-media.js";
 import { readTelegramUpdateMarker } from "./telegram-update-marker.js";
 import type { parseExternalGroupToolAllowlist } from "./tool-policy/group-tool-catalog.js";
 import { createTurnInterjectionMarker } from "./turn-interjection/turn-interjection-block.js";
@@ -65,7 +60,7 @@ import { logTurnTiming } from "./turn-timing.js";
 
 type AllowedDecision = Extract<ConversationAccessDecision, { allowed: true }>;
 
-interface TelegramTurnPreparationInput {
+export interface TelegramTurnPreparationInput {
   actor: TelegramInboundActor;
   conversation: ApplicationConversation;
   decision: AllowedDecision;
@@ -330,6 +325,7 @@ export async function prepareTelegramTurn(
     ? unseenAttachmentReferences(groupTurnContext.unseenTimelineEntries, actor.id)
     : [];
   const turnImages = await preparedTurnImages(input, earlierStored, groupTurnContext);
+  const turnDocuments = await preparedTurnDocuments(input, appSession.id);
   const turnResult = buildTelegramTurnResult({
     currentUpdateId,
     shownDuringTurn,
@@ -361,6 +357,7 @@ export async function prepareTelegramTurn(
     timelineEntryId: inboundTimeline.entryId,
     timezone,
     turnContext: groupTurnContext,
+    turnDocuments,
     turnImages,
     turnStartedAt,
   });
@@ -378,89 +375,4 @@ export async function prepareTelegramTurn(
   }
 
   return turnResult;
-}
-
-const NO_TURN_IMAGES: TurnImages = { images: [], unavailable: [] };
-
-/**
- * The photo of the current message, of the message it answers, and of the earlier messages of its
- * series (an album is one message to the person), for the model's own request. Other photos the
- * model opens with the tool. In an external group only with the group's image right, read again
- * live right before the download (review, 4 December 2026).
- */
-async function preparedTurnImages(
-  input: TelegramTurnPreparationInput,
-  earlierStored: readonly StoredTelegramAttachment[],
-  turnContext: PreparedTelegramGroupTurnContext,
-): Promise<TurnImages> {
-  const { actor, decision, externalAllowlist, group, message, repositories, series } = input;
-  const trusted = group === null || group.type === "family_private";
-  if (!trusted && externalAllowlist?.has("inspect_workspace_image") !== true) return NO_TURN_IMAGES;
-  const seriesIds = new Set(series?.role === "current" ? series.telegramMessageIds : []);
-  seriesIds.delete(message.messageId);
-  const scope = telegramAttachmentScope(decision);
-  // A new session has no unseen delta; the series' photos are then in its first timeline page.
-  const groupReferences = group
-    ? unseenAttachmentReferences(
-        [...turnContext.unseenTimelineEntries, ...turnContext.visibleTimelineEntries],
-        actor.id,
-      )
-    : [];
-  const earlierFiles = earlierStored.filter(
-    (file) => seriesIds.has(file.telegramMessageId) && file.mediaType.startsWith("image/"),
-  );
-  const earlierReferences = uniqueAttachments(groupReferences).filter(
-    (reference) =>
-      seriesIds.has(reference.telegramMessageId) &&
-      (reference.kind === "photo" || isTelegramImageDocumentCandidate(reference)),
-  );
-  const earlier: WorkspaceImageLocation[] = [
-    ...earlierFiles.map((file) => ({
-      scope: file.scope,
-      telegramMessageId: file.telegramMessageId,
-    })),
-    ...earlierReferences.map((reference) => ({ attachmentId: reference.attachmentId, scope })),
-  ];
-  const replyTarget =
-    group === null ? replyImageTarget(message) : telegramReplyAttachmentTarget(message, group);
-  // The reply's photo is left out only when it really comes as an earlier one.
-  const sources = turnImageSources(
-    message,
-    replyTarget,
-    new Set([...earlierFiles, ...earlierReferences].map((item) => item.telegramMessageId)),
-  );
-  if (earlier.length === 0 && sources.length === 0) return NO_TURN_IMAGES;
-  if (!repositories.turnImages.enabled) return { ...NO_TURN_IMAGES, unsupported: true };
-  // An answer to Mia's pending question reaches the model as its caption alone (Eve drops the
-  // images): nothing to download, the turn only says a photo came (owner, 4 December 2026).
-  if (envelopeReplacedByReplyText(message, input.reply.replyHandling)) {
-    return { ...NO_TURN_IMAGES, inAnswer: true };
-  }
-  if (
-    group !== null &&
-    !trusted &&
-    !(await repositories.turnImages.allowedInExternalGroup({
-      familyId: group.familyId,
-      groupId: group.groupId,
-    }))
-  ) {
-    return NO_TURN_IMAGES;
-  }
-  const auth = telegramWorkspaceAuthorization(decision, group, message);
-  const album = await viewEarlierImages(earlier, (location) =>
-    repositories.turnImages.view(auth, location),
-  );
-  const current =
-    sources.length === 0 ? NO_TURN_IMAGES : await repositories.turnImages.load(sources);
-  return {
-    images: [...album.images, ...current.images],
-    unavailable: [...album.unavailable, ...current.unavailable],
-  };
-}
-
-/** One reference per attachment: a reply target may also be an unseen message of the author. */
-function uniqueAttachments<T extends { attachmentId: string }>(attachments: readonly T[]): T[] {
-  return [
-    ...new Map(attachments.map((attachment) => [attachment.attachmentId, attachment])).values(),
-  ];
 }

@@ -52,6 +52,33 @@ export interface ConfiguredLanguageModelOptions {
 
 const RETRYABLE_MODEL_HTTP_STATUS_CODES = new Set([408, 409, 429]);
 
+/** DeepSeek's 400 for a request naming a file it no longer has (probe P5, 4 December 2026). */
+const DOCUMENT_GONE_PATTERN = /file_ids do not exist/u;
+const DOCUMENT_GONE = {
+  code: "AGENT_MODEL_DOCUMENT_GONE",
+  message: "DeepSeek больше не хранит документ из истории разговора",
+} as const;
+
+/**
+ * A document reference reaches only the Responses API; after a switch of protocol the AI SDK refuses
+ * it, and Eve's error catalog turns that refusal into a generic "capability not supported" the
+ * channel cannot tell apart. Refused here with a code of its own, the session rotates (repeat
+ * review of part 2, 4 December 2026).
+ */
+function assertNoDocumentReference(prompt: LanguageModelV4Prompt): void {
+  const referenced = prompt.some(
+    (message) =>
+      message.role === "user" &&
+      message.content.some((part) => part.type === "file" && part.data.type === "reference"),
+  );
+  if (referenced) {
+    throw new AppError(
+      "AGENT_MODEL_DOCUMENT_UNSUPPORTED",
+      "Подключённая модель не принимает документы из истории разговора",
+    );
+  }
+}
+
 function modelRequestUrl(input: Parameters<FetchFunction>[0]): string {
   const url = new URL(
     typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url,
@@ -169,16 +196,21 @@ function createCredentialGuardedFetch(options: ConfiguredLanguageModelOptions): 
           .replace(/\s+/gu, " ")
           .trim()
           .slice(0, 500);
+        // A document the session's history names is gone at DeepSeek (expired or deleted): the same
+        // history fails every later call, so the channel rotates the session on this code.
+        const failure = DOCUMENT_GONE_PATTERN.test(providerMessage)
+          ? DOCUMENT_GONE
+          : { code: described.code, message: described.message };
         console.error(
           JSON.stringify({
-            code: described.code,
+            code: failure.code,
             modelId: options.modelId,
             providerMessage,
             statusCode: response.status,
             url: modelRequestUrl(input),
           }),
         );
-        throw new AppError(described.code, described.message);
+        throw new AppError(failure.code, failure.message);
       }
     }
     if (isRetryableModelResponse(response)) {
@@ -306,6 +338,7 @@ function createTransportDefaultsMiddleware(
   return {
     specificationVersion: "v4",
     async transformParams({ params }) {
+      if (transport.protocol !== "deepseek-responses") assertNoDocumentReference(params.prompt);
       return {
         ...params,
         maxOutputTokens: params.maxOutputTokens ?? maxOutputTokens,

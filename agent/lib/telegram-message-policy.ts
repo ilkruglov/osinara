@@ -17,7 +17,10 @@
 import type { TelegramMessage } from "eve/channels/telegram";
 
 import { isTelegramImageDocumentCandidate } from "./attachments/telegram-vision-attachment.js";
-import { isReadableTextDocumentCandidate } from "./attachments/attachment-policy.js";
+import {
+  isOfficeDocumentCandidate,
+  isReadableTextDocumentCandidate,
+} from "./attachments/attachment-policy.js";
 import { clipText, flattenDisplayText } from "./display-text.js";
 import { asRecord } from "./json-value.js";
 import { journalText } from "./secret-redaction.js";
@@ -82,6 +85,7 @@ export type TelegramInboundMediaKind =
   | "image_document_candidate"
   | "native_photo"
   | "none"
+  | "office_document_candidate"
   | "text_document_candidate"
   | "unsupported_media";
 
@@ -196,6 +200,7 @@ export function classifyTelegramInboundMedia(
     if (!exactFile || !exactMime || !exactName) return "unsupported_media";
     if (isTelegramImageDocumentCandidate(candidate)) return "image_document_candidate";
     if (isReadableTextDocumentCandidate(candidate)) return "text_document_candidate";
+    if (isOfficeDocumentCandidate(candidate)) return "office_document_candidate";
     return "unsupported_media";
   }
   return "unsupported_media";

@@ -42,7 +42,15 @@ import {
   type TurnImageSource,
   type TurnImages,
 } from "./attachments/telegram-turn-images.js";
-import { primaryReadsImages } from "./model-registry.js";
+import { documentInfoReader } from "./attachments/document-info-process.js";
+import { deepSeekFiles, primaryReadsImages } from "./model-registry.js";
+import type { DeepSeekFilesClient } from "./deepseek/deepseek-files.js";
+import {
+  loadTurnDocuments,
+  type TurnDocumentSource,
+  type TurnDocuments,
+} from "./attachments/telegram-turn-documents.js";
+import { sessionFileRepository } from "./sessions/session-file-repository.js";
 import { loadCurrentExternalGroupCapabilities } from "./tool-policy/external-group-live-policy.js";
 import { inspectWorkspaceImage } from "./workspaces/workspace-image-inspection.js";
 import type { WorkspaceImageLocation } from "./workspaces/workspace-image-source.js";
@@ -107,11 +115,54 @@ export interface TelegramMessageRepositories {
       location: WorkspaceImageLocation,
     ): Promise<{ base64: string; mediaType: string } | null>;
   };
+  /** Documents of the current message and its reply target, read by the model in its request. */
+  turnDocuments: {
+    /** The external group's documents right as it stands now, read right before a download. */
+    allowedInExternalGroup(group: { familyId: string; groupId: string }): Promise<boolean>;
+    enabled: boolean;
+    /**
+     * Uploads the documents for the session's request and records their files for it; `allowed`
+     * reads an external group's right again before each upload.
+     */
+    load(
+      sources: readonly TurnDocumentSource[],
+      sessionId: string,
+      allowed?: () => Promise<boolean>,
+    ): Promise<TurnDocuments>;
+  };
   /** Removes a whisper's placeholder and reads memory for it without the group's skill hint. */
   whisper: TelegramWhisperTurnDependencies["whisper"];
 }
 
 // Production wiring stays separate from authorization flow so tests can replace every side effect.
+function productionTurnDocuments(
+  files: DeepSeekFilesClient | null,
+): TelegramMessageRepositories["turnDocuments"] {
+  return {
+    allowedInExternalGroup: async (group) =>
+      (await loadCurrentExternalGroupCapabilities(group)).has("read_documents"),
+    enabled: files !== null,
+    load: (sources, sessionId, allowed) =>
+      files === null
+        ? Promise.resolve({
+            documents: [],
+            refused: sources.map((source) => ({
+              reason: "unsupported" as const,
+              role: source.role,
+            })),
+          })
+        : loadTurnDocuments(sources, {
+            ...(allowed === undefined ? {} : { allowed }),
+            discard: (fileId) => files.delete(fileId),
+            download: downloadTelegramAttachment,
+            inspect: documentInfoReader,
+            record: (file) =>
+              sessionFileRepository.record({ ...file, sessionId, uploadedAt: new Date() }),
+            upload: (document) => files.upload(document),
+          }),
+  };
+}
+
 export const productionTelegramMessageRepositories = {
   attachmentReferences: telegramGroupAttachmentRepository,
   attachments: workspaceAttachmentImporter,
@@ -137,6 +188,7 @@ export const productionTelegramMessageRepositories = {
       return "image" in result ? result.image : null;
     },
   },
+  turnDocuments: productionTurnDocuments(deepSeekFiles),
   turnInterjections: turnInterjectionRepository,
   telegram: telegramRepository,
   timeline: conversationTimelineRepository,

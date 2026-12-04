@@ -83,6 +83,12 @@ export const EXTERNAL_GROUP_CAPABILITY_CATALOG = [
     name: "manage_memory_thread.reactivate",
     usage: "явно реактивировать завершённую нить текущей группы",
   },
+  // A grant without a tool: the documents of the group's messages come into the model's request
+  // (plan 2026-12-03, part 2).
+  {
+    name: "read_documents",
+    usage: "читать документы PDF, Word и PowerPoint из сообщений текущей группы",
+  },
   { name: "read_memory_thread", usage: "читать bounded source-backed историю нити текущей группы" },
   { name: "remember", usage: "сохранить одну запись в память текущей группы" },
   {

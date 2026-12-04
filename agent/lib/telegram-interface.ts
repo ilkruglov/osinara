@@ -342,12 +342,17 @@ function supportReference(details: FailureData["details"]): string | null {
 
 /**
  * A tool call that never received its result poisons every later model call of the session: the
- * AI SDK refuses the prompt before the provider sees it. Only a new session recovers from that.
+ * AI SDK refuses the prompt before the provider sees it. So does a document the history names by
+ * its DeepSeek file id once DeepSeek no longer has it, or once the configured protocol cannot send
+ * such a reference (plan 2026-12-03, part 2). Only a new session recovers from that.
  */
 export function isUnrecoverableHistoryFailure(data: FailureData): boolean {
+  if (data.code !== "MODEL_CALL_FAILED") return false;
+  const details = JSON.stringify(data.details ?? {});
   return (
-    data.code === "MODEL_CALL_FAILED" &&
-    JSON.stringify(data.details ?? {}).includes("AI_MissingToolResultsError")
+    details.includes("AI_MissingToolResultsError") ||
+    details.includes("AGENT_MODEL_DOCUMENT_GONE") ||
+    details.includes("AGENT_MODEL_DOCUMENT_UNSUPPORTED")
   );
 }
 

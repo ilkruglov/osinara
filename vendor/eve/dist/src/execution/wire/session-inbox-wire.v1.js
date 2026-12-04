@@ -29,9 +29,17 @@ const providerOptionsSchema = z.record(z.string(), jsonObjectSchema),
       type: z.literal(`image`),
     })
     .strict(),
+  // Osinara: a file the provider already holds, by the AI SDK's provider reference (a DeepSeek
+  // document by its file id, plan 2026-12-03 part 2); the AI SDK sends it as `input_file`.
+  providerReferenceSchema = z
+    .object({
+      reference: z.record(z.string(), z.string()),
+      type: z.literal(`reference`),
+    })
+    .strict(),
   filePartSchema = z
     .object({
-      data: binaryDataSchema,
+      data: z.union([binaryDataSchema, providerReferenceSchema]),
       filename: z.string().optional(),
       mediaType: z.string(),
       providerOptions: providerOptionsSchema.optional(),

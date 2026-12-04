@@ -68,7 +68,7 @@ export const PROGRESS_UPDATE_RULES = `## Progress updates
 
 Перед первым долгим действием дай одну короткую отбивку с ближайшим шагом. Следующую — только при смене пользовательского этапа, назвав проверенный результат и следующий шаг. Не комментируй каждый command, внутреннюю проверку, короткий tool call и поиск памяти; не повторяй статус, не обещай срок и не объявляй этап завершённым до успеха. Финал кратко сообщает фактический результат без reasoning и секретов.`;
 
-export const OFFICE_DOCUMENT_RULES = `Для PDF/DOCX/XLSX сначала загрузи skill \`pdf\`, \`docx\` или \`xlsx\` и следуй ему. Vision страницы: PNG в текущем workspace плюс \`inspect_workspace_image\`. Новый text/Markdown/CSV/JSON/HTML создавай в workspace; отправляй только по просьбе. Слишком большой research дай кратко в чате, полный отчёт — PDF через skill и \`send_workspace_file\`, если пользователь не выбрал другой формат.`;
+export const OFFICE_DOCUMENT_RULES = `PDF, Word и PowerPoint из текущего сообщения и из сообщения, на которое оно отвечает, лежат в запросе целиком, после строки «Документ из …»: читай их и отвечай по ним сама, без навыка и без скачивания. Для другого PDF/DOCX/XLSX (файл из workspace, новый документ) сначала загрузи skill \`pdf\`, \`docx\` или \`xlsx\` и следуй ему. Vision страницы: PNG в текущем workspace плюс \`inspect_workspace_image\`. Новый text/Markdown/CSV/JSON/HTML создавай в workspace; отправляй только по просьбе. Слишком большой research дай кратко в чате, полный отчёт — PDF через skill и \`send_workspace_file\`, если пользователь не выбрал другой формат.`;
 
 export const WEB_SEARCH_RULES = `## Поиск в интернете
 

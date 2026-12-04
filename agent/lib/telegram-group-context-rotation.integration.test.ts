@@ -177,6 +177,31 @@ describeWithDatabase("Telegram group context rotation repository", () => {
     expect(await rotationRequested()).toBe(true);
   });
 
+  // Plan 2026-12-03, part 2: the group's documents are in its session history by file id, and
+  // DeepSeek reads them again with every next turn.
+  it("rotates the group's sessions when its documents right is revoked", async () => {
+    const data = await fixture();
+    await database().query(
+      "UPDATE telegram_groups SET tool_allowlist = ARRAY['read_documents', 'web_search'] WHERE id = $1",
+      [data.groupId],
+    );
+    const main = await sessionRepository.prepareTurn(canonicalInput(data, data.groupId, null));
+
+    await telegramGroupAdministrationRepository.updatePolicy({
+      familyId: data.familyId,
+      messageMode: "addressed_only",
+      requestedBy: data.ownerId,
+      telegramChatId: "-100-rotation",
+      toolAllowlist: ["web_search"],
+    });
+
+    const state = await database().query<{ requested: boolean }>(
+      "SELECT rotation_requested_at IS NOT NULL AS requested FROM conversation_sessions WHERE id = $1",
+      [main.id],
+    );
+    expect(state.rows[0]?.requested).toBe(true);
+  });
+
   // Repeat review, 4 December 2026: registering the group again with the same type replaced its
   // rights without the rotation a policy update makes.
   it("rotates the group's sessions when a new registration drops its image right", async () => {

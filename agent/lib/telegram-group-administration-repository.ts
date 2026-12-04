@@ -109,7 +109,8 @@ async function registerGroupOnce(input: TelegramGroupRegistration): Promise<{ gr
     // row is held as NO KEY UPDATE (the upsert below changes no key either, and the DELETE takes the
     // stronger lock itself): a turn's preparation and a failing review hold the rotation lock or a
     // session row and then check this row for a foreign key, while a registration that drops the
-    // image right waits for them; FOR UPDATE made that a deadlock (repeat reviews, 4 December 2026).
+    // image or documents right waits for them; FOR UPDATE made that a deadlock (repeat reviews,
+    // 4 December 2026).
     const existing = await client.query<{
       family_id: string;
       id: string;
@@ -164,7 +165,11 @@ async function registerGroupOnce(input: TelegramGroupRegistration): Promise<{ gr
     // The same group keeps its sessions; a dropped image right starts them anew, as a policy update
     // does, in this transaction (a type change deleted them above). The rotation lock serializes it
     // with a topic's first preparation; held NO KEY UPDATE, the row does not cycle with it.
-    if (current !== undefined && current.type === input.type && revokesImageRight(current, input)) {
+    if (
+      current !== undefined &&
+      current.type === input.type &&
+      revokesContextRight(current, input)
+    ) {
       await requestCanonicalRotation(client, input.familyId, row.id);
     }
 
@@ -216,14 +221,19 @@ async function removeRegistrationOnce(input: GroupRemoval): Promise<{ groupId: s
   }
 }
 
-/** The external group right whose revocation takes the group's photos out of its context. */
-const IMAGE_RIGHT = "inspect_workspace_image";
+/**
+ * External group rights whose content stays in the session history and goes to the model with
+ * every next turn: photos inline, documents by their DeepSeek file id (plan 2026-12-03).
+ */
+const CONTEXT_RIGHTS: readonly string[] = ["inspect_workspace_image", "read_documents"];
 
-function revokesImageRight(
+function revokesContextRight(
   current: { tool_allowlist: readonly string[] },
   next: { toolAllowlist: readonly string[] },
 ): boolean {
-  return current.tool_allowlist.includes(IMAGE_RIGHT) && !next.toolAllowlist.includes(IMAGE_RIGHT);
+  return CONTEXT_RIGHTS.some(
+    (right) => current.tool_allowlist.includes(right) && !next.toolAllowlist.includes(right),
+  );
 }
 
 /**
@@ -424,9 +434,9 @@ export const telegramGroupAdministrationRepository: TelegramGroupAdministrationR
       if (input.memoryReview === true && group.memory_review_enabled === false) {
         await restartMemoryReviewAtJournalEnd(client, group.id);
       }
-      // The group's photos are in its session history and go to the model with every next turn;
-      // a revoked image right starts the context anew (plan 2026-12-03, review 4 December 2026).
-      if (revokesImageRight(group, input)) {
+      // The group's photos and documents are in its session history and go to the model with every
+      // next turn; a revoked image or documents right starts the context anew (plan 2026-12-03).
+      if (revokesContextRight(group, input)) {
         await requestCanonicalRotation(client, input.familyId, group.id);
       }
 

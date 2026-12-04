@@ -22,15 +22,12 @@
  *   from that text; on 22 November that text gave a guess about a meme as a fact.
  */
 import type { UserContent } from "ai";
-import {
-  parseTelegramUpdate,
-  type TelegramAttachment,
-  type TelegramMessage,
-} from "eve/channels/telegram";
+import type { TelegramAttachment, TelegramMessage } from "eve/channels/telegram";
 
 import { isAppError } from "../app-error.js";
 import { asRecord } from "../json-value.js";
 import { classifyTelegramInboundMedia } from "../telegram-message-policy.js";
+import { parseQueuedTelegramUpdate } from "../telegram-queued-update.js";
 import { MODEL_IMAGE_MAX_SIDE, modelImage } from "./model-image.js";
 
 /** The current message, the message it answers, an earlier message of its series (an album). */
@@ -126,7 +123,8 @@ export function turnImageSources(
 export function replyImageTarget(message: TelegramMessage): TelegramMessage | null {
   const raw = asRecord(message.raw.reply_to_message);
   if (raw === null || message.replyToMessage === undefined) return null;
-  const parsed = parseTelegramUpdate({ message: raw, update_id: 0 });
+  // A Rich Message's file is lifted out of its blocks, as for the current message.
+  const parsed = parseQueuedTelegramUpdate({ message: raw, update_id: 0 });
   if (parsed?.kind !== "message") return null;
   const target = parsed.message;
   return target.chat.id === message.chat.id && target.messageId === message.replyToMessage.messageId
@@ -147,12 +145,16 @@ export const TURN_IMAGE_LABELS: Readonly<Record<TurnImageRole, string>> = {
   reply: "Фото из сообщения, на которое ответили:",
 };
 
-/** The turn text alone, or the text and each image after a line saying whose it is. */
+/**
+ * The turn text alone, or the text, each image after a line saying whose it is, and the parts of
+ * the turn's documents (`telegram-turn-documents.ts`).
+ */
 export function turnMessageContent(
   text: string,
   images: readonly TurnImage[],
+  documentParts: Exclude<UserContent, string> = [],
 ): string | UserContent {
-  if (images.length === 0) return text;
+  if (images.length === 0 && documentParts.length === 0) return text;
   const counts = new Map<TurnImageRole, number>();
   return [
     { text, type: "text" },
@@ -169,6 +171,7 @@ export function turnMessageContent(
         },
       ];
     }),
+    ...documentParts,
   ];
 }
 
