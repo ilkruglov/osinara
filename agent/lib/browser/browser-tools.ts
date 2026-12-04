@@ -7,9 +7,10 @@
  * - `BrowserToolDependencies`, `BLOCKED_HOSTS`.
  *
  * Key constructs:
- * - A look marks the page in the page itself (`som-script.ts`), screenshots it, asks the vision
- *   model what the screen is and what blocks it, and stores all of it as the last look of the
- *   sandbox. Numbers are valid for that epoch only; an act with another epoch is refused.
+ * - A look marks the page in the page itself (`som-script.ts`), screenshots it and stores it as the
+ *   last look of the sandbox; the model sees the screenshot itself in the result (3 December 2026:
+ *   no separate vision call describes it). Numbers are valid for that epoch only; an act with
+ *   another epoch is refused.
  * - The gate (`gate.ts`) runs inside `browser_act` before anything happens: a gated click is not
  *   performed but parked as the pending click, and `browser_confirm` performs exactly that click
  *   under user approval, after checking that the page did not change since the look.
@@ -49,6 +50,7 @@ import { isMemoryReviewSession } from "../memory-review/memory-review-session.js
 import { isTelegramWhisperSession } from "../whisper/telegram-whisper.js";
 import { type ActAction, type EnteredField, gateDecision, isSearchField } from "./gate.js";
 import type { BrowserLook, PendingClick, VisionView } from "./look-repository.js";
+import { workspaceImageModelOutput } from "../workspaces/workspace-image-inspection.js";
 import { type PageView, parsePageView, renderElements, viewHash } from "./page-view.js";
 import {
   actScript,
@@ -92,14 +94,12 @@ export interface BrowserToolDependencies {
     owner: FormProfileOwner,
     input: { domains: readonly string[]; field: string; value: string },
   ): Promise<ProfileField>;
-  /** Describes the screenshot at `path` of `scope`; `null` when the model has no image input. */
-  vision(
+  /** The screenshot at `path` of `scope` for the model to see; `null` when it has no image input. */
+  screenshot(
     auth: WorkspaceAuthorization,
     scope: WorkspaceScope,
     path: string,
-    question: string,
-    signal: AbortSignal,
-  ): Promise<string | null>;
+  ): Promise<{ base64: string; mediaType: string } | null>;
 }
 
 /** Where a booking flow never leads: messengers, app stores, downloads. The loop wandered there. */
@@ -129,10 +129,6 @@ const SAFE_KEYS = new Set([
   "delete",
 ]);
 const FIELD_NAME = z.string().min(1).max(64);
-const VISION_QUESTION =
-  "Это скриншот страницы в браузере с красными номерками у элементов. Ответь строго JSON без пояснений: " +
-  '{"screen":"какой это экран, одной фразой","selected":["что на экране выбрано или отмечено"],"blockers":["что мешает продолжить: модалка, cookies, капча, форма входа, ошибка"],"note":"что ещё важно для задачи, одной фразой или пусто"}';
-
 function stale(reason: string): ModelFacingError {
   return new ModelFacingError({
     category: "operation",
@@ -173,25 +169,15 @@ function blockedHost(url: string): boolean {
   return BLOCKED_HOSTS.some((blocked) => host === blocked || host.endsWith(`.${blocked}`));
 }
 
-function parseVision(text: string | null): VisionView | null {
-  if (text === null) return null;
-  const match = /\{[\s\S]*\}/u.exec(text);
-  const strings = (value: unknown): string[] =>
-    Array.isArray(value) ? value.filter((v): v is string => typeof v === "string").slice(0, 6) : [];
-  try {
-    const raw = match ? (JSON.parse(match[0]) as Record<string, unknown>) : {};
-    return {
-      blockers: strings(raw.blockers),
-      note: typeof raw.note === "string" ? raw.note.slice(0, 300) : match ? "" : text.slice(0, 300),
-      screen: typeof raw.screen === "string" ? raw.screen.slice(0, 200) : "",
-      selected: strings(raw.selected),
-    };
-  } catch {
-    return { blockers: [], note: text.slice(0, 300), screen: "", selected: [] };
-  }
-}
+/** A screenshot was taken and could not be read: without this a look without it looked normal. */
+export const SCREENSHOT_NOT_SHOWN = "Скриншот не удалось прочитать: суди по списку элементов.";
 
-function present(look: BrowserLook, view: PageView) {
+function present(
+  look: BrowserLook,
+  view: PageView,
+  image: { base64: string; mediaType: string } | null,
+  imageReadFailed = false,
+) {
   return {
     elements: renderElements(view),
     entered: look.entered.map((e) => e.label),
@@ -199,7 +185,8 @@ function present(look: BrowserLook, view: PageView) {
     ...(look.screenshotPath === null ? {} : { screenshot: look.screenshotPath }),
     title: look.title,
     url: look.url,
-    view: look.view,
+    ...(image === null ? {} : { image }),
+    ...(imageReadFailed ? { screenshotNotShown: SCREENSHOT_NOT_SHOWN } : {}),
   };
 }
 
@@ -283,7 +270,7 @@ export function createBrowserTools(deps: BrowserToolDependencies) {
   }
 
   let counter = 0;
-  async function look(b: Bound, question?: string) {
+  async function look(b: Bound) {
     const epoch = `${deps.now().toString(36)}-${(counter += 1).toString(36)}`;
     const generation = browserGeneration(b.sandbox);
     const view = parsePageView(await b.driver.eval(markScript(epoch)));
@@ -301,30 +288,22 @@ export function createBrowserTools(deps: BrowserToolDependencies) {
       });
     }
     await b.driver.eval(clearScript());
-    let vision: VisionView | null = null;
+    let image: { base64: string; mediaType: string } | null = null;
+    let imageReadFailed = false;
     if (screenshotPath !== null) {
       try {
-        vision = parseVision(
-          await deps.vision(
-            b.auth,
-            b.scope,
-            screenshotPath,
-            question === undefined
-              ? VISION_QUESTION
-              : `${VISION_QUESTION}\nДополнительно ответь в note: ${question}`,
-            b.ctx.abortSignal,
-          ),
-        );
+        image = await deps.screenshot(b.auth, b.scope, screenshotPath);
       } catch (error) {
+        imageReadFailed = true;
         deps.log({
-          code: "AGENT_BROWSER_VISION_FAILED",
+          code: "AGENT_BROWSER_SCREENSHOT_READ_FAILED",
           reason: error instanceof Error ? error.message.slice(0, 800) : String(error),
         });
       }
     }
     // A cancelled turn keeps no look: the next turn starts from what it sees, not from this one.
     b.ctx.abortSignal.throwIfAborted();
-    // Another tool restarted the browser while this look waited for vision: its page is closed.
+    // Another tool restarted the browser while this look read its screenshot: its page is closed.
     if (browserGeneration(b.sandbox) !== generation) throw browserRestartedError("look");
     const saved = await deps.looks.saveLook({
       familyId: b.auth.familyId,
@@ -333,7 +312,7 @@ export function createBrowserTools(deps: BrowserToolDependencies) {
       userId: b.owner.userId,
       view,
       viewHash: viewHash(view),
-      vision,
+      vision: null,
     });
     recordLookGeneration(b.sandbox, generation);
     // A restart while the row was being written: the row stays, but every reader ignores it.
@@ -344,9 +323,9 @@ export function createBrowserTools(deps: BrowserToolDependencies) {
       epoch,
       host: hostOf(view.url),
       steps: saved.steps,
-      vision: vision !== null,
+      image: image !== null,
     });
-    return present(saved, view);
+    return present(saved, view, image, imageReadFailed);
   }
 
   async function currentLook(
@@ -441,21 +420,19 @@ export function createBrowserTools(deps: BrowserToolDependencies) {
         return await look(b);
       });
     },
+    toModelOutput: workspaceImageModelOutput,
   });
 
   const lookTool = defineTool({
     description: [
-      "Посмотреть текущую страницу: элементы с номерами (роль, текст, значение, состояние), адрес, заголовок, описание экрана от зрения (view: что за экран, что выбрано, что мешает) и путь скриншота в workspace.",
+      "Посмотреть текущую страницу: элементы с номерами (роль, текст, значение, состояние), адрес, заголовок, сам скриншот с номерками (ты видишь его) и его путь в workspace.",
       "Номера действительны только для возвращённой epoch: после любого действия смотри заново. Показаны только элементы на экране; ниже по странице — после browser_act scroll.",
-      "question: свой вопрос к скриншоту, ответ придёт в view.note. Для подробного разбора картинки есть inspect_workspace_image с путём screenshot.",
     ].join(" "),
-    inputSchema: z.object({ question: z.string().min(1).max(300).optional() }).strict(),
-    async execute(input, ctx) {
-      return await serialized(
-        sandboxKey(ctx),
-        async () => await look(await bind(ctx), input.question),
-      );
+    inputSchema: z.object({}).strict(),
+    async execute(_input, ctx) {
+      return await serialized(sandboxKey(ctx), async () => await look(await bind(ctx)));
     },
+    toModelOutput: workspaceImageModelOutput,
   });
 
   const act = defineTool({

@@ -112,6 +112,9 @@ async function stageFilePart(e, t, n) {
     let r = await tryFetchFile(e.data.href, n);
     return r === null ? e : stageResolvedBytes(e, r, t);
   }
+  /* Osinara: an image that carries its bytes stays in the message. The sandbox root is read-only
+     (/workspace/attachments cannot be written), and Workflow stores the bytes once by hash. */
+  if (typeof e.mediaType == `string` && e.mediaType.startsWith(`image/`)) return e;
   let r = await fileDataToBytes(e.data);
   return r === null ? e : stageResolvedBytes(e, { bytes: r }, t);
 }

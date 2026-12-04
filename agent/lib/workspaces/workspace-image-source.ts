@@ -2,11 +2,12 @@
  * Shared authorized image reads for vision and editing; never publishes Telegram URLs.
  * `unsuitableImageSource` tells a refusal of a file that another file would not meet.
  */
+import { fileTypeFromBuffer } from "file-type";
+
 import { VISION_MAX_FILE_BYTES } from "../../config.js";
 import { AppError, isAppError } from "../app-error.js";
 import { downloadTelegramAttachment } from "../attachments/telegram-attachment-download.js";
 import { telegramGroupAttachmentRepository } from "../attachments/telegram-group-attachment-repository.js";
-import { validateVisionImageBytes } from "../attachments/telegram-vision-attachment.js";
 import {
   workspaceBinaryRepository,
   type WorkspaceBinaryFile,
@@ -37,6 +38,7 @@ export interface WorkspaceImageReaderDependencies {
 const UNSUITABLE_IMAGE_SOURCE: ReadonlySet<string> = new Set([
   "AGENT_ATTACHMENT_DOWNLOAD_TOO_LARGE",
   "AGENT_WORKSPACE_FILE_TOO_LARGE",
+  "AGENT_WORKSPACE_VISION_DECODE_TIMEOUT",
   "AGENT_WORKSPACE_VISION_FILE_TOO_LARGE",
   "AGENT_WORKSPACE_VISION_TYPE_UNSUPPORTED",
 ]);
@@ -67,6 +69,22 @@ const VISION_READABLE_TYPES: ReadonlySet<string> = new Set([
   "image/webp",
 ]);
 
+/**
+ * The type of a downloaded Telegram image, judged by its bytes. A GIF passes as it does from a
+ * workspace path: it was refused by attachmentId alone (repeat review, 4 December 2026). Image
+ * editing checks the formats it decodes itself.
+ */
+async function readableImageType(bytes: Uint8Array): Promise<string> {
+  const detected = await fileTypeFromBuffer(bytes);
+  if (detected === undefined || !VISION_READABLE_TYPES.has(detected.mime)) {
+    throw new AppError(
+      "AGENT_WORKSPACE_VISION_TYPE_UNSUPPORTED",
+      "Вложение не является поддерживаемым изображением",
+    );
+  }
+  return detected.mime;
+}
+
 function assertImageSize(size: number): void {
   if (size > VISION_MAX_FILE_BYTES) {
     throw new AppError(
@@ -93,7 +111,7 @@ export function createWorkspaceImageReader(dependencies: WorkspaceImageReaderDep
       if (reference.attachment.size !== undefined) assertImageSize(reference.attachment.size);
       const bytes = await dependencies.downloadTelegramAttachment(reference.attachment);
       assertImageSize(bytes.byteLength);
-      const mediaType = await validateVisionImageBytes(bytes);
+      const mediaType = await readableImageType(bytes);
       return {
         bytes,
         mediaType,

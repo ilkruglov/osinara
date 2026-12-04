@@ -39,7 +39,9 @@ const CORE_CHARACTER_BUDGET = 13_100;
 // +600 on 5 October 2026: the reply-target rule with the selected quote (`replyQuotedText`), which
 // private chats never had while the quote reached the model in groups only.
 // +200 on 16 October 2026: the absolute swearing ban moved from the core into the trusted zones.
-const PRIVATE_CHARACTER_BUDGET = 16_300;
+// +200 on 3 December 2026: the image contract says the model sees the photo of the current message
+// itself and opens others with a tool that returns the image (no separate vision call any more).
+const PRIVATE_CHARACTER_BUDGET = 16_500;
 // Raised by 400 on 5 September 2026 for the memory selection criterion and slot guidance, then by
 // 300 on 6 September for the addressing section with the explicit silence directive, then by
 // 300 the same day for the pending-messages rule in that section, then by 200 on 7 September for
@@ -53,7 +55,8 @@ const PRIVATE_CHARACTER_BUDGET = 16_300;
 // +200 on 16 October 2026: the absolute swearing ban moved from the core into the trusted zones.
 // +400 on 30 November 2026: a long summary reads history in pages up to ~300 entries and names the
 // range it read; the current request is only in the last message block of the session.
-const FAMILY_CHARACTER_BUDGET = 18_800;
+// +200 on 3 December 2026: the same image contract (the model sees images itself).
+const FAMILY_CHARACTER_BUDGET = 19_000;
 // Raised by 400 on 6 September 2026 for the addressing section with the explicit silence directive,
 // then by 2 200 on 7 September for the participants section ported from upstream v0.21.2: opinions
 // about behaviour on request, comparisons by a stated criterion, no diagnoses, no template refusal,

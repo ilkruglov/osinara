@@ -33,16 +33,9 @@ export const browserTools = createBrowserTools({
   requireAccess: requireFormProfileAccess,
   sandboxSessionId: (ctx) => sandboxSessionId(ctx),
   saveProfileField: saveFormProfileField,
-  async vision(auth, scope, path, question, abortSignal) {
-    // The browser's question asks for strict JSON, not the seen/guessed sections.
-    const result = await inspectWorkspaceImage(auth, {
-      abortSignal,
-      path,
-      question,
-      questionSetsFormat: true,
-      scope,
-    });
-    return "supported" in result && result.supported === false ? null : result.analysis;
+  async screenshot(auth, scope, path) {
+    const result = await inspectWorkspaceImage(auth, { path, scope });
+    return "image" in result ? result.image : null;
   },
 });
 

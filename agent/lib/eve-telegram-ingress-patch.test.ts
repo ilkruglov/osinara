@@ -70,7 +70,8 @@ describe("Eve Telegram verified ingress patch", () => {
       codeText("deferMessagesWhileApprovalsPending"),
     );
     expect(codeText(inputRequestsRuntime)).toContain(codeText("queueDeferredStepInput"));
-    expect(types.match(/readonly message\?: string;/g)).toHaveLength(1);
+    // Text, or text with image parts the model sees in its own request (3 December 2026).
+    expect(types.match(/readonly message\?: string \| UserContent;/g)).toHaveLength(1);
     expect(types.match(/readonly replyHandling\?: "message";/g)).toHaveLength(1);
     expect(
       codeText(runtime).match(/l=r\.replyText\?\?\(e\.message\.text\|\|e\.message\.caption\)/g),

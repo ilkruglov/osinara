@@ -81,7 +81,8 @@ vi.mock("./telegram-group-administration-repository.js", () => ({
 vi.mock("./workspaces/workspace-context.js", () => ({
   requireWorkspaceAuthorization: vi.fn(() => ({ familyId: "family-1", userId: "user-1" })),
 }));
-vi.mock("./workspaces/workspace-image-inspection.js", () => ({
+vi.mock("./workspaces/workspace-image-inspection.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./workspaces/workspace-image-inspection.js")>()),
   inspectWorkspaceImage: toolCalls.inspectImage,
 }));
 
@@ -305,23 +306,21 @@ describe("model-facing tool input hardening", () => {
   });
 
   it("accepts a group-scoped Telegram message ID for workspace image inspection", async () => {
-    toolCalls.inspectImage.mockResolvedValue({ analysis: "Фото группы" });
+    toolCalls.inspectImage.mockResolvedValue({ image: { base64: "QUJD", mediaType: "image/png" } });
 
     await expect(
       inspectWorkspaceImage.execute(
         {
-          question: "Что изображено?",
           scope: "group",
           telegramMessageId: "42",
         },
         context,
       ),
-    ).resolves.toEqual({ analysis: "Фото группы" });
+    ).resolves.toEqual({ image: { base64: "QUJD", mediaType: "image/png" } });
 
     expect(toolCalls.inspectImage).toHaveBeenCalledWith(
       { familyId: "family-1", userId: "user-1" },
       expect.objectContaining({
-        question: "Что изображено?",
         scope: "group",
         telegramMessageId: "42",
       }),
@@ -329,24 +328,22 @@ describe("model-facing tool input hardening", () => {
   });
 
   it("accepts attachmentId and rejects multiple image sources", async () => {
-    toolCalls.inspectImage.mockResolvedValue({ analysis: "Фото группы" });
+    toolCalls.inspectImage.mockResolvedValue({ image: { base64: "QUJD", mediaType: "image/png" } });
 
     await expect(
       inspectWorkspaceImage.execute(
         {
           attachmentId: "00000000-0000-4000-8000-000000000041",
-          question: "Что изображено?",
           scope: "group",
         },
         context,
       ),
-    ).resolves.toEqual({ analysis: "Фото группы" });
+    ).resolves.toEqual({ image: { base64: "QUJD", mediaType: "image/png" } });
     await expect(
       inspectWorkspaceImage.execute(
         {
           attachmentId: "00000000-0000-4000-8000-000000000041",
           path: "group/image.png",
-          question: "Что изображено?",
           scope: "group",
         },
         context,

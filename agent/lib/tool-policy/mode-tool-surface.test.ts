@@ -427,11 +427,9 @@ describe("external group tool surface", () => {
       environment: "external",
     });
 
+    // The executor takes no question since 3 December 2026: the model sees the image itself.
     const inputs = {
-      inspect_workspace_image: {
-        path: "image.png",
-        question: "Что изображено?",
-      },
+      inspect_workspace_image: { path: "image.png" },
       list_memories: {},
       list_memory_threads: {},
       remember: {
@@ -453,6 +451,15 @@ describe("external group tool surface", () => {
       expect(tool.description, toolName).not.toMatch(/personal|family/iu);
       expect(tool.description, toolName).toMatch(/group|групп/iu);
     }
+    const inspect = external.inspect_workspace_image!;
+    expect(
+      (inspect.inputSchema as z.ZodType).safeParse({
+        path: "image.png",
+        question: "Что изображено?",
+        scope: "group",
+      }).success,
+    ).toBe(false);
+    expect(inspect.description).not.toContain("analysis");
 
     const trustedRemember = buildModeToolSurface({
       environment: "private",

@@ -105,7 +105,6 @@ type DirectExternalToolName = Exclude<
 >;
 
 const EXTERNAL_IMAGE_PATH_MAX_LENGTH = 512;
-const EXTERNAL_MODEL_TEXT_MAX_LENGTH = 4_000;
 
 /** Both senders take the same input; the Telegram presentation belongs to the tool, not the model. */
 function externalWorkspaceSendInputSchema(pathExample: string) {
@@ -130,15 +129,16 @@ const EXTERNAL_DIRECT_TOOL_PRESENTATION: Readonly<
   generate_image: EXTERNAL_IMAGE_GENERATION_TOOL_PRESENTATION,
   inspect_workspace_image: {
     description: [
-      "Проанализировать изображение текущей внешней группы по ровно одному источнику: attachmentId, telegramMessageId или path.",
+      "Посмотреть изображение текущей внешней группы по ровно одному источнику: attachmentId, telegramMessageId или path.",
+      "Фото текущего сообщения и сообщения, на которое оно отвечает, ты уже видишь в запросе.",
       "Для path передавай относительный путь внутри group scope, например photos/image.png, а не /workspace/group/photos/image.png.",
-      "Результат содержит analysis, path и scope; анализ не сохраняет Telegram bytes.",
+      "Результат: само изображение, его path и scope; Telegram bytes не сохраняются.",
     ].join(" "),
+    // The model sees the image itself since 3 December 2026; the executor takes no question.
     inputSchema: z
       .object({
         attachmentId: z.uuid().optional(),
         path: z.string().min(1).max(EXTERNAL_IMAGE_PATH_MAX_LENGTH).optional(),
-        question: z.string().min(1).max(EXTERNAL_MODEL_TEXT_MAX_LENGTH),
         scope: z.literal("group").describe("Область текущей внешней группы"),
         telegramMessageId: z.string().regex(/^\d+$/u).optional(),
       })

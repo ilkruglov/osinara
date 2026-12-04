@@ -190,15 +190,29 @@ function withResumptionGuard(e, t) {
     a = r !== void 0 && e.some((e) => e.role === `user` && e.content === r.content);
   return [...e, r !== void 0 && !a ? r : { content: COMPACTION_RESUMPTION_MESSAGE, role: `user` }];
 }
+/* Osinara: a user message with parts (the turn text and its photos) is a real user message too.
+   Only text messages were taken, and a compaction answered the question before the photo one
+   (review, 4 December 2026). */
+function userMessageText(e) {
+  return typeof e.content == `string`
+    ? e.content
+    : Array.isArray(e.content)
+      ? e.content
+          .filter((e) => e?.type === `text` && typeof e.text == `string`)
+          .map((e) => e.text)
+          .join(``)
+      : void 0;
+}
 function findLastRealUserMessage(e) {
   for (let t = e.length - 1; t >= 0; --t) {
-    let r = e[t];
+    let r = e[t],
+      n = r?.role === `user` ? userMessageText(r) : void 0;
     if (
-      !(r?.role !== `user` || typeof r.content != `string`) &&
+      n !== void 0 &&
       !(
-        r.content === COMPACTION_RESUMPTION_MESSAGE ||
-        r.content === COMPACTION_CHECKPOINT_MARKER ||
-        r.content.startsWith(TODO_COMPACTION_PRESERVATION_LABEL)
+        n === COMPACTION_RESUMPTION_MESSAGE ||
+        n === COMPACTION_CHECKPOINT_MARKER ||
+        n.startsWith(TODO_COMPACTION_PRESERVATION_LABEL)
       )
     )
       return r;

@@ -17,6 +17,7 @@ import { defineTool, type ToolDefinition } from "eve/tools";
 import { z } from "zod";
 
 import { AppError } from "../app-error.js";
+import { isVisionImageMediaType } from "../attachments/telegram-vision-attachment.js";
 import { IMAGE_GENERATION_AVAILABLE } from "../image-generation/image-generation-availability.js";
 import {
   imageGenerationClient,
@@ -247,7 +248,16 @@ async function readSource(
   operationKey: string,
 ) {
   try {
-    return await dependencies.readImage(auth, source);
+    const image = await dependencies.readImage(auth, source);
+    // The reader passes a GIF for the model to see; editing decodes JPEG, PNG and WebP only
+    // (`image-editing-input.ts`), and the refusal comes before the reservation (4 December 2026).
+    if (!isVisionImageMediaType(image.mediaType)) {
+      throw new AppError(
+        "AGENT_WORKSPACE_VISION_TYPE_UNSUPPORTED",
+        "Редактировать можно только JPEG, PNG или WebP",
+      );
+    }
+    return image;
   } catch (error) {
     const refusal = unsuitableImageSource(error);
     if (refusal === null || (await dependencies.operations.exists(operationKey))) throw error;

@@ -21,12 +21,13 @@ function schemaOf(tool: { inputSchema: unknown }): z.ZodType {
 }
 
 describe("integration tool usability contracts", () => {
-  it("requires image question and scope in the model schema while source exclusivity stays runtime-validated", () => {
+  it("requires the image scope in the model schema while source exclusivity stays runtime-validated", () => {
     const schema = schemaOf(inspectWorkspaceImage);
     const jsonSchema = z.toJSONSchema(schema) as { required?: string[] };
 
-    expect(jsonSchema.required).toEqual(expect.arrayContaining(["question", "scope"]));
-    expect(schema.safeParse({ path: "photos/image.png", scope: "personal" }).success).toBe(false);
+    // No question since 3 December 2026: the model sees the image itself.
+    expect(jsonSchema.required).toEqual(["scope"]);
+    expect(schema.safeParse({ path: "photos/image.png", scope: "personal" }).success).toBe(true);
     expect(
       schema.safeParse({ path: "photos/image.png", question: "Что изображено?" }).success,
     ).toBe(false);

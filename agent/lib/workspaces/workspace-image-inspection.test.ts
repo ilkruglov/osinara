@@ -1,16 +1,14 @@
 /**
- * Persistent workspace image inspection tests.
+ * Persistent workspace image viewing tests.
  *
  * Constructs covered:
- * - `createWorkspaceImageInspector`: authorized bytes are sent to vision with the user's question.
+ * - `createWorkspaceImageInspector`: an authorized image comes back itself, typed by its bytes, for
+ *   the model to see in its own request (3 December 2026: no separate vision call any more).
  * - Telegram inbox images resolve by stable message ID instead of a model-copied filename.
- * - Opaque journal attachments are downloaded and analyzed without a workspace write.
- * - Revoked live attachment access stops before Telegram download and vision analysis.
+ * - Opaque journal attachments are downloaded and returned without a workspace write.
+ * - Revoked live attachment access stops before the Telegram download.
  * - Unsupported model capability returns a stable tool result before file or provider access.
- * - Non-image and provider-oversized files fail before a paid model call.
- * - Provider failures are normalized for persisted and ephemeral Telegram images.
- * - The vision call carries the seen/guessed instructions with every question, except a caller whose
- *   question sets its own format (the browser's JSON), which the inspector passes through.
+ * - Non-image and oversized files are refused as inputs the model corrects with another file.
  */
 import sharp from "sharp";
 import { describe, expect, it, vi } from "vitest";
@@ -18,10 +16,10 @@ import { describe, expect, it, vi } from "vitest";
 import { VISION_MAX_FILE_BYTES } from "../../config.js";
 import { AppError } from "../app-error.js";
 import {
-  analyzeWithVision,
   createWorkspaceImageInspector,
-  VISION_ANSWER_INSTRUCTIONS,
+  workspaceImageModelOutput,
 } from "./workspace-image-inspection.js";
+import { unsuitableImageSource } from "./workspace-image-source.js";
 
 const auth = {
   familyId: "family-1",
@@ -32,8 +30,15 @@ const auth = {
   userId: "user-1",
 };
 const authorizeScope = vi.fn(async () => undefined);
-/** A PNG signature: the reader judges an image by its bytes, not by its recorded type. */
-const PNG_BYTES = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
+/**
+ * A real opaque PNG: the reader judges an image by its bytes, and the model gets it encoded anew
+ * (as JPEG: it has no transparency).
+ */
+const PNG_BYTES = await sharp({
+  create: { background: "red", channels: 3, height: 2, width: 2 },
+})
+  .png()
+  .toBuffer();
 
 // Repeat review, 23 November 2026: a file the reader refuses reached the model as an operation of
 // unknown outcome, «do not retry»; it is an input the model corrects with another file.
@@ -46,10 +51,8 @@ const SOURCE_REFUSAL = {
 };
 
 describe("createWorkspaceImageInspector", () => {
-  it("analyzes an authorized persisted image", async () => {
-    const analyze = vi.fn().mockResolvedValue("На изображении семейный календарь.");
+  it("returns an authorized persisted image itself for the model to see", async () => {
     const inspect = createWorkspaceImageInspector({
-      analyze,
       authorizeScope,
       supportsImageInput: true,
       readBinary: vi.fn().mockResolvedValue({
@@ -65,22 +68,16 @@ describe("createWorkspaceImageInspector", () => {
     await expect(
       inspect(auth, {
         path: "photos/calendar.png",
-        question: "Что изображено?",
         scope: "personal",
       }),
-    ).resolves.toMatchObject({ analysis: "На изображении семейный календарь." });
-    expect(analyze).toHaveBeenCalledWith(
-      expect.objectContaining({
-        mediaType: "image/png",
-        question: "Что изображено?",
-      }),
-    );
+    ).resolves.toMatchObject({
+      image: { base64: expect.any(String), mediaType: "image/jpeg" },
+      path: "photos/calendar.png",
+    });
   });
 
   it("rejects a document instead of sending unsupported content to the vision model", async () => {
-    const analyze = vi.fn();
     const inspect = createWorkspaceImageInspector({
-      analyze,
       authorizeScope,
       supportsImageInput: true,
       readBinary: vi.fn().mockResolvedValue({
@@ -96,20 +93,16 @@ describe("createWorkspaceImageInspector", () => {
     await expect(
       inspect(auth, {
         path: "docs/report.pdf",
-        question: "Что внутри?",
         scope: "personal",
       }),
     ).rejects.toMatchObject({
       code: "AGENT_WORKSPACE_VISION_TYPE_UNSUPPORTED",
       contract: SOURCE_REFUSAL,
     });
-    expect(analyze).not.toHaveBeenCalled();
   });
 
   it("rejects an image above the native provider limit before a paid call", async () => {
-    const analyze = vi.fn();
     const inspect = createWorkspaceImageInspector({
-      analyze,
       authorizeScope,
       supportsImageInput: true,
       readBinary: vi.fn().mockResolvedValue({
@@ -125,25 +118,21 @@ describe("createWorkspaceImageInspector", () => {
     await expect(
       inspect(auth, {
         path: "photos/oversized.png",
-        question: "Что изображено?",
         scope: "personal",
       }),
     ).rejects.toMatchObject({
       code: "AGENT_WORKSPACE_VISION_FILE_TOO_LARGE",
       contract: SOURCE_REFUSAL,
     });
-    expect(analyze).not.toHaveBeenCalled();
   });
 
   // Repeat review, 23 November 2026: any image type of a workspace file went to the vision model,
   // and a TIFF failed there as the provider's fault.
   it("refuses a workspace image the vision model cannot read before a paid call", async () => {
-    const analyze = vi.fn();
     const tiff = await sharp({ create: { background: "red", channels: 3, height: 1, width: 1 } })
       .tiff()
       .toBuffer();
     const inspect = createWorkspaceImageInspector({
-      analyze,
       authorizeScope,
       supportsImageInput: true,
       readBinary: vi.fn().mockResolvedValue({
@@ -157,23 +146,20 @@ describe("createWorkspaceImageInspector", () => {
     });
 
     await expect(
-      inspect(auth, { path: "scans/page.tiff", question: "Что внутри?", scope: "personal" }),
+      inspect(auth, { path: "scans/page.tiff", scope: "personal" }),
     ).rejects.toMatchObject({
       code: "AGENT_WORKSPACE_VISION_TYPE_UNSUPPORTED",
       contract: SOURCE_REFUSAL,
     });
-    expect(analyze).not.toHaveBeenCalled();
   });
 
   // Narrow final review, 23 November 2026: the vision model reads GIF (DeepSeek: JPEG, PNG, GIF and
   // WebP), and the check of the bytes above refused it, as it had not before.
-  it("sends a workspace GIF to the vision model", async () => {
-    const analyze = vi.fn().mockResolvedValue("Анимация с котом.");
+  it("returns a workspace GIF", async () => {
     const gif = await sharp({ create: { background: "red", channels: 3, height: 2, width: 2 } })
       .gif()
       .toBuffer();
     const inspect = createWorkspaceImageInspector({
-      analyze,
       authorizeScope,
       supportsImageInput: true,
       readBinary: vi.fn().mockResolvedValue({
@@ -186,17 +172,150 @@ describe("createWorkspaceImageInspector", () => {
       findTelegramAttachment: vi.fn(),
     });
 
+    // The model gets the first frame (`model-image.ts`, 4 December 2026).
     await expect(
-      inspect(auth, { path: "media/cat.gif", question: "Что там?", scope: "personal" }),
-    ).resolves.toMatchObject({ analysis: "Анимация с котом." });
-    expect(analyze).toHaveBeenCalledWith(expect.objectContaining({ mediaType: "image/gif" }));
+      inspect(auth, { path: "media/cat.gif", scope: "personal" }),
+    ).resolves.toMatchObject({ image: { mediaType: "image/png" } });
+  });
+
+  // Repeat review, 4 December 2026: the same GIF opened by path and from the current message was
+  // refused by attachmentId (a group album's earlier photo), before the model's scaling.
+  it("returns a GIF from the group journal by attachmentId", async () => {
+    const gif = await sharp({ create: { background: "red", channels: 3, height: 2, width: 2 } })
+      .gif()
+      .toBuffer();
+    const inspect = createWorkspaceImageInspector({
+      authorizeScope,
+      supportsImageInput: true,
+      downloadTelegramAttachment: vi.fn().mockResolvedValue(gif),
+      findTelegramAttachment: vi.fn().mockResolvedValue({
+        attachment: { fileId: "gif", kind: "document", mediaType: "image/gif", size: gif.length },
+        chatId: "-1001",
+        messageId: "41",
+      }),
+      readBinary: vi.fn(),
+      readTelegramInboxAttachment: vi.fn(),
+    });
+
+    await expect(
+      inspect(
+        {
+          ...auth,
+          groupId: "group-1",
+          groupType: "external",
+          role: "external",
+          telegramChatType: "supergroup",
+          userId: null,
+        },
+        { attachmentId: "00000000-0000-4000-8000-000000000041", scope: "group" },
+      ),
+    ).resolves.toMatchObject({ image: { mediaType: "image/png" } });
+  });
+
+  // A file the reader passes and the model's scaling refuses is an input to correct as well.
+  it("tells the model to take another file when the image does not decode", async () => {
+    const inspect = createWorkspaceImageInspector({
+      authorizeScope,
+      supportsImageInput: true,
+      readBinary: vi.fn().mockResolvedValue({
+        bytes: Buffer.concat([PNG_BYTES.subarray(0, 16), Buffer.from("broken")]),
+        file: { mediaType: "image/png", path: "photos/broken.png" },
+        workspaceId: "workspace-1",
+      }),
+      readTelegramInboxAttachment: vi.fn(),
+      downloadTelegramAttachment: vi.fn(),
+      findTelegramAttachment: vi.fn(),
+    });
+
+    await expect(
+      inspect(auth, { path: "photos/broken.png", scope: "personal" }),
+    ).rejects.toMatchObject({
+      code: "AGENT_WORKSPACE_VISION_TYPE_UNSUPPORTED",
+      contract: SOURCE_REFUSAL,
+    });
+  });
+
+  // Repeat review, 4 December 2026: an image that took too long to decode is an input the model
+  // corrects with another file, not an operation of unknown outcome.
+  it("treats a decode timeout as a source to replace", () => {
+    expect(
+      unsuitableImageSource(
+        new AppError(
+          "AGENT_WORKSPACE_VISION_DECODE_TIMEOUT",
+          "Изображение обрабатывалось слишком долго",
+        ),
+      ),
+    ).toEqual({
+      code: "AGENT_WORKSPACE_VISION_DECODE_TIMEOUT",
+      reason: "Изображение обрабатывалось слишком долго",
+    });
+  });
+
+  // Repeat reviews, 4 December 2026: while another image holds the decoder, this file is not at
+  // fault, and a repeat in the same turn cannot help (the decoder is free only when the abandoned
+  // work ends; the repeat guard refuses it anyway): the model works from text and says so.
+  it("tells the model to go on without the image when the decoder is busy", async () => {
+    const inspect = createWorkspaceImageInspector({
+      authorizeScope,
+      supportsImageInput: true,
+      readBinary: vi.fn().mockResolvedValue({
+        bytes: PNG_BYTES,
+        file: { mediaType: "image/png", path: "photos/ok.png" },
+        workspaceId: "workspace-1",
+      }),
+      readTelegramInboxAttachment: vi.fn(),
+      downloadTelegramAttachment: vi.fn(),
+      findTelegramAttachment: vi.fn(),
+      modelImage: vi
+        .fn()
+        .mockRejectedValue(
+          new AppError("AGENT_WORKSPACE_VISION_BUSY", "Изображения сейчас не обрабатываются"),
+        ),
+    });
+
+    await expect(inspect(auth, { path: "photos/ok.png", scope: "personal" })).rejects.toMatchObject(
+      {
+        code: "AGENT_WORKSPACE_VISION_BUSY",
+        contract: {
+          category: "dependency",
+          retryable: false,
+          sideEffectStatus: "not_started",
+        },
+      },
+    );
+  });
+
+  // Review, 4 December 2026: a side over DeepSeek's 8 192 px failed the whole request.
+  it("returns an image over the provider's side at the model's side", async () => {
+    const wide = await sharp({
+      create: { background: "red", channels: 3, height: 2, width: 8193 },
+    })
+      .png()
+      .toBuffer();
+    const inspect = createWorkspaceImageInspector({
+      authorizeScope,
+      supportsImageInput: true,
+      readBinary: vi.fn().mockResolvedValue({
+        bytes: wide,
+        file: { mediaType: "image/png", path: "scans/strip.png" },
+        workspaceId: "workspace-1",
+      }),
+      readTelegramInboxAttachment: vi.fn(),
+      downloadTelegramAttachment: vi.fn(),
+      findTelegramAttachment: vi.fn(),
+    });
+
+    const result = await inspect(auth, { path: "scans/strip.png", scope: "personal" });
+
+    if (!("image" in result)) throw new Error("expected an image");
+    const meta = await sharp(Buffer.from(result.image.base64, "base64")).metadata();
+    expect(meta.width).toBe(1_280);
   });
 
   // The storage (50 MB) and the Telegram download (20 MB) check the size before the reader does;
   // nothing has started either way (repeat review, 23 November 2026).
   it("tells the model to take another file when storage refuses its size", async () => {
     const inspect = createWorkspaceImageInspector({
-      analyze: vi.fn(),
       authorizeScope,
       supportsImageInput: true,
       readBinary: vi
@@ -206,14 +325,14 @@ describe("createWorkspaceImageInspector", () => {
       downloadTelegramAttachment: vi.fn(),
       findTelegramAttachment: vi.fn(),
     });
-    await expect(
-      inspect(auth, { path: "huge.png", question: "Что изображено?", scope: "personal" }),
-    ).rejects.toMatchObject({ code: "AGENT_WORKSPACE_FILE_TOO_LARGE", contract: SOURCE_REFUSAL });
+    await expect(inspect(auth, { path: "huge.png", scope: "personal" })).rejects.toMatchObject({
+      code: "AGENT_WORKSPACE_FILE_TOO_LARGE",
+      contract: SOURCE_REFUSAL,
+    });
   });
 
   it("tells the model to take another file when the Telegram download refuses its size", async () => {
     const inspect = createWorkspaceImageInspector({
-      analyze: vi.fn(),
       authorizeScope,
       supportsImageInput: true,
       downloadTelegramAttachment: vi
@@ -241,7 +360,6 @@ describe("createWorkspaceImageInspector", () => {
         },
         {
           attachmentId: "00000000-0000-4000-8000-000000000041",
-          question: "Что изображено?",
           scope: "group",
         },
       ),
@@ -252,7 +370,6 @@ describe("createWorkspaceImageInspector", () => {
   });
 
   it("resolves a Telegram image by message ID without copying its untrusted filename", async () => {
-    const analyze = vi.fn().mockResolvedValue("На изображении человек.");
     const readTelegramInboxAttachment = vi.fn().mockResolvedValue({
       bytes: PNG_BYTES,
       file: {
@@ -263,7 +380,6 @@ describe("createWorkspaceImageInspector", () => {
       workspaceId: "workspace-1",
     });
     const inspect = createWorkspaceImageInspector({
-      analyze,
       authorizeScope,
       supportsImageInput: true,
       readBinary: vi.fn(),
@@ -274,24 +390,20 @@ describe("createWorkspaceImageInspector", () => {
 
     await expect(
       inspect(auth, {
-        question: "Что изображено?",
         scope: "personal",
         telegramMessageId: "773",
       }),
     ).resolves.toMatchObject({
-      analysis: "На изображении человек.",
+      // Encoded anew for the model, whatever type the file was recorded with.
+      image: { mediaType: "image/jpeg" },
       path: "inbox/773/очень-длинное-имя.jpg",
     });
     expect(readTelegramInboxAttachment).toHaveBeenCalledWith(auth, "personal", "773");
   });
 
-  it("analyzes an opaque Telegram attachment entirely in memory", async () => {
-    const analyze = vi.fn().mockResolvedValue("На изображении схема.");
-    const downloadTelegramAttachment = vi
-      .fn()
-      .mockResolvedValue(Buffer.from("89504e470d0a1a0a0000000d49484452", "hex"));
+  it("returns an opaque Telegram attachment entirely from memory", async () => {
+    const downloadTelegramAttachment = vi.fn().mockResolvedValue(PNG_BYTES);
     const inspect = createWorkspaceImageInspector({
-      analyze,
       authorizeScope,
       supportsImageInput: true,
       downloadTelegramAttachment,
@@ -322,30 +434,26 @@ describe("createWorkspaceImageInspector", () => {
         },
         {
           attachmentId: "00000000-0000-4000-8000-000000000041",
-          question: "Что изображено?",
           scope: "group",
         },
       ),
     ).resolves.toEqual({
-      analysis: "На изображении схема.",
+      image: { base64: expect.any(String), mediaType: "image/jpeg" },
       scope: "group",
       source: {
         attachmentId: "00000000-0000-4000-8000-000000000041",
         kind: "document",
         mediaType: "image/png",
-        size: 16,
+        size: PNG_BYTES.byteLength,
         telegramMessageId: "41",
       },
     });
     expect(downloadTelegramAttachment).toHaveBeenCalledOnce();
-    expect(analyze).toHaveBeenCalledWith(expect.objectContaining({ mediaType: "image/png" }));
   });
 
   it("does not download bytes or call vision after live attachment access is revoked", async () => {
-    const analyze = vi.fn();
     const downloadTelegramAttachment = vi.fn();
     const inspect = createWorkspaceImageInspector({
-      analyze,
       authorizeScope,
       downloadTelegramAttachment,
       findTelegramAttachment: vi
@@ -368,20 +476,16 @@ describe("createWorkspaceImageInspector", () => {
         },
         {
           attachmentId: "00000000-0000-4000-8000-000000000041",
-          question: "Что изображено?",
           scope: "family",
         },
       ),
     ).rejects.toThrowError(/AGENT_TELEGRAM_ATTACHMENT_ACCESS_REVOKED/);
     expect(downloadTelegramAttachment).not.toHaveBeenCalled();
-    expect(analyze).not.toHaveBeenCalled();
   });
 
   it("does not download bytes or call vision after the external trust zone is removed", async () => {
-    const analyze = vi.fn();
     const downloadTelegramAttachment = vi.fn();
     const inspect = createWorkspaceImageInspector({
-      analyze,
       authorizeScope,
       downloadTelegramAttachment,
       findTelegramAttachment: vi
@@ -406,19 +510,15 @@ describe("createWorkspaceImageInspector", () => {
         },
         {
           attachmentId: "00000000-0000-4000-8000-000000000041",
-          question: "Что изображено?",
           scope: "group",
         },
       ),
     ).rejects.toThrowError(/AGENT_TELEGRAM_ATTACHMENT_NOT_FOUND/);
     expect(downloadTelegramAttachment).not.toHaveBeenCalled();
-    expect(analyze).not.toHaveBeenCalled();
   });
 
   it("rejects a disguised image document before a paid vision call", async () => {
-    const analyze = vi.fn();
     const inspect = createWorkspaceImageInspector({
-      analyze,
       authorizeScope,
       supportsImageInput: true,
       downloadTelegramAttachment: vi.fn().mockResolvedValue(Buffer.from("plain text")),
@@ -448,7 +548,6 @@ describe("createWorkspaceImageInspector", () => {
         },
         {
           attachmentId: "00000000-0000-4000-8000-000000000041",
-          question: "Что изображено?",
           scope: "group",
         },
       ),
@@ -456,18 +555,15 @@ describe("createWorkspaceImageInspector", () => {
       code: "AGENT_WORKSPACE_VISION_TYPE_UNSUPPORTED",
       contract: { ...SOURCE_REFUSAL, field: "attachmentId" },
     });
-    expect(analyze).not.toHaveBeenCalled();
   });
 
   it("reports unavailable image input without reading or downloading bytes", async () => {
-    const analyze = vi.fn();
     const authorizeUnavailableScope = vi.fn(async () => undefined);
     const readBinary = vi.fn();
     const readTelegramInboxAttachment = vi.fn();
     const downloadTelegramAttachment = vi.fn();
     const findTelegramAttachment = vi.fn();
     const inspect = createWorkspaceImageInspector({
-      analyze,
       authorizeScope: authorizeUnavailableScope,
       downloadTelegramAttachment,
       findTelegramAttachment,
@@ -479,27 +575,24 @@ describe("createWorkspaceImageInspector", () => {
     await expect(
       inspect(auth, {
         path: "photos/calendar.png",
-        question: "Что изображено?",
         scope: "personal",
       }),
     ).resolves.toEqual({
       code: "AGENT_MODEL_IMAGE_INPUT_UNSUPPORTED",
       message:
-        "Подключённая модель не поддерживает анализ изображений. Опишите содержимое изображения текстом",
+        "Подключённая модель не поддерживает изображения. Опишите содержимое изображения текстом",
       supported: false,
     });
     expect(readBinary).not.toHaveBeenCalled();
     expect(readTelegramInboxAttachment).not.toHaveBeenCalled();
     expect(downloadTelegramAttachment).not.toHaveBeenCalled();
     expect(findTelegramAttachment).not.toHaveBeenCalled();
-    expect(analyze).not.toHaveBeenCalled();
     expect(authorizeUnavailableScope).toHaveBeenCalledWith(auth, "personal");
   });
 
   it("preserves scope denial when image input is unavailable", async () => {
     const denied = new Error("AGENT_WORKSPACE_ACCESS_DENIED: область недоступна");
     const inspect = createWorkspaceImageInspector({
-      analyze: vi.fn(),
       authorizeScope: vi.fn().mockRejectedValue(denied),
       downloadTelegramAttachment: vi.fn(),
       findTelegramAttachment: vi.fn(),
@@ -511,145 +604,44 @@ describe("createWorkspaceImageInspector", () => {
     await expect(
       inspect(auth, {
         path: "photos/calendar.png",
-        question: "Что изображено?",
         scope: "group",
       }),
     ).rejects.toBe(denied);
   });
-
-  it("normalizes a raw vision provider failure without exposing provider internals", async () => {
-    const inspect = createWorkspaceImageInspector({
-      analyze: vi.fn().mockRejectedValue(new Error("upstream API key invalid")),
-      authorizeScope: vi.fn(async () => undefined),
-      downloadTelegramAttachment: vi.fn(),
-      findTelegramAttachment: vi.fn(),
-      readBinary: vi.fn().mockResolvedValue({
-        bytes: PNG_BYTES,
-        file: { mediaType: "image/png", path: "image.png", scope: "personal" },
-      }),
-      readTelegramInboxAttachment: vi.fn(),
-      supportsImageInput: true,
-    });
-
-    await expect(
-      inspect(auth, {
-        path: "image.png",
-        question: "Что изображено?",
-        scope: "personal",
-      }),
-    ).rejects.toMatchObject({
-      contract: {
-        code: "AGENT_WORKSPACE_VISION_PROVIDER_FAILED",
-        retryable: false,
-        sideEffectStatus: "not_started",
-      },
-    });
-  });
-
-  it("normalizes a vision provider failure for an opaque Telegram attachment", async () => {
-    const inspect = createWorkspaceImageInspector({
-      analyze: vi.fn().mockRejectedValue(new Error("upstream API key invalid")),
-      authorizeScope: vi.fn(async () => undefined),
-      downloadTelegramAttachment: vi
-        .fn()
-        .mockResolvedValue(Buffer.from("89504e470d0a1a0a0000000d49484452", "hex")),
-      findTelegramAttachment: vi.fn().mockResolvedValue({
-        attachment: {
-          fileId: "secret-file-id",
-          fileName: "scheme.png",
-          kind: "document",
-          mediaType: "image/png",
-          size: 16,
-        },
-        chatId: "-1001",
-        messageId: "41",
-      }),
-      readBinary: vi.fn(),
-      readTelegramInboxAttachment: vi.fn(),
-      supportsImageInput: true,
-    });
-
-    await expect(
-      inspect(
-        {
-          ...auth,
-          groupId: "group-1",
-          groupType: "external",
-          role: "external",
-          telegramChatType: "supergroup",
-          userId: null,
-        },
-        {
-          attachmentId: "00000000-0000-4000-8000-000000000041",
-          question: "Что изображено?",
-          scope: "group",
-        },
-      ),
-    ).rejects.toMatchObject({
-      contract: {
-        code: "AGENT_WORKSPACE_VISION_PROVIDER_FAILED",
-        retryable: false,
-        sideEffectStatus: "not_started",
-      },
-    });
-  });
 });
 
-describe("analyzeWithVision", () => {
-  // 22 November 2026: asked which meme a sweater came from, vision named two different memes as
-  // fact within a minute, and Mia answered with the second one as if it were seen.
-  const model = { modelId: "vision" } as never;
-  const input = { bytes: PNG_BYTES, mediaType: "image/png", question: "Кто на картинке?" };
-
-  it("sends the question and the image to the model with the seen/guessed instructions", async () => {
-    const run = vi.fn().mockResolvedValue({ text: "Видно: ..." });
-    await expect(analyzeWithVision(input, { model, run: run as never })).resolves.toBe(
-      "Видно: ...",
-    );
-    expect(run).toHaveBeenCalledWith(
-      expect.objectContaining({
-        messages: [
-          {
-            content: [
-              { text: "Кто на картинке?", type: "text" },
-              { data: PNG_BYTES, mediaType: "image/png", type: "file" },
-            ],
-            role: "user",
-          },
-        ],
-        model,
-        system: VISION_ANSWER_INSTRUCTIONS,
+describe("workspaceImageModelOutput", () => {
+  it("gives the model the source as text and then the image itself", () => {
+    expect(
+      workspaceImageModelOutput({
+        already_sent_to_user: "отбивка ушла",
+        image: { base64: "QUJD", mediaType: "image/png" },
+        path: "photos/calendar.png",
+        scope: "personal",
       }),
-    );
+    ).toEqual({
+      type: "content",
+      value: [
+        {
+          text: JSON.stringify({
+            already_sent_to_user: "отбивка ушла",
+            path: "photos/calendar.png",
+            scope: "personal",
+          }),
+          type: "text",
+        },
+        {
+          data: { data: "QUJD", type: "data" },
+          filename: "calendar.png",
+          mediaType: "image/png",
+          type: "file",
+        },
+      ],
+    });
   });
 
-  it("leaves the format to a question that sets its own", async () => {
-    const run = vi.fn().mockResolvedValue({ text: "{}" });
-    await analyzeWithVision({ ...input, questionSetsFormat: true }, { model, run: run as never });
-    expect(run.mock.calls[0]![0]).not.toHaveProperty("system");
-  });
-
-  it("passes the browser's own format through the inspector", async () => {
-    const analyze = vi.fn().mockResolvedValue("{}");
-    const inspect = createWorkspaceImageInspector({
-      analyze,
-      authorizeScope,
-      supportsImageInput: true,
-      readBinary: vi.fn().mockResolvedValue({
-        bytes: PNG_BYTES,
-        file: { mediaType: "image/png", path: "shots/page.png" },
-        workspaceId: "workspace-1",
-      }),
-      readTelegramInboxAttachment: vi.fn(),
-      downloadTelegramAttachment: vi.fn(),
-      findTelegramAttachment: vi.fn(),
-    });
-    await inspect(auth, {
-      path: "shots/page.png",
-      question: "JSON",
-      questionSetsFormat: true,
-      scope: "personal",
-    });
-    expect(analyze).toHaveBeenCalledWith(expect.objectContaining({ questionSetsFormat: true }));
+  it("leaves a result without an image as JSON", () => {
+    const unsupported = { code: "AGENT_MODEL_IMAGE_INPUT_UNSUPPORTED", supported: false };
+    expect(workspaceImageModelOutput(unsupported)).toEqual({ type: "json", value: unsupported });
   });
 });

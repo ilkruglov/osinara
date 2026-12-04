@@ -88,8 +88,9 @@ const visionModelSchema = z.discriminatedUnion("supportsImageInput", [
     .object({
       id: modelIdSchema,
       maxOutputTokens: maxOutputTokensSchema,
-      // The vision model may need a different reasoning depth than the text model: DeepSeek
-      // vision-exp at effort max spent 28k reasoning tokens and four minutes on one photo.
+      // Unused since 3 December 2026: the primary model sees images itself, and only
+      // `supportsImageInput` still counts. `id` and `reasoningEffort` stay accepted because the
+      // host's config carries them and this schema is strict; drop them a release later.
       reasoningEffort: z.enum(["none", "low", "high", "max"]).optional(),
       supportsImageInput: z.literal(true),
     })

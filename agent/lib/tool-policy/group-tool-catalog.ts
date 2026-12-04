@@ -50,7 +50,7 @@ export const EXTERNAL_GROUP_CAPABILITY_CATALOG = [
   },
   {
     name: "inspect_workspace_image",
-    usage: "анализировать изображение, уже находящееся в workspace текущей группы",
+    usage: "видеть фото из сообщений и изображения workspace текущей группы",
   },
   { name: "list_memories", usage: "постранично читать память текущей группы" },
   { name: "list_memory_threads", usage: "постранично читать нити памяти текущей группы" },

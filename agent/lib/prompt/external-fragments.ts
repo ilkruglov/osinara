@@ -15,7 +15,7 @@ const CAPABILITY_PURPOSES: readonly (readonly [ExternalGroupToolName, string])[]
   ["manage_memory.delete", "удалять запись памяти"],
   ["manage_memory.undo", "отменять новую запись"],
   ["list_group_history", "поднимать раннюю переписку группы"],
-  ["inspect_workspace_image", "анализировать изображение из чата"],
+  ["inspect_workspace_image", "смотреть изображение из чата"],
   ["fetch_telegram_avatars", "брать аватарки участников как референсы для картинок про них"],
   ["send_workspace_file", "отправлять файл workspace в чат"],
   ["remove_group_file", "удалять файл workspace группы"],

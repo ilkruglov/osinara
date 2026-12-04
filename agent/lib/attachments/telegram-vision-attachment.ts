@@ -4,6 +4,7 @@
  * Exports:
  * - `isTelegramImageDocumentCandidate`: validates pre-download document metadata.
  * - `validateVisionImageBytes`: derives the authoritative supported MIME from downloaded bytes.
+ * - `isVisionImageMediaType`: whether a type is one of those.
  */
 import { extname } from "node:path";
 
@@ -20,7 +21,8 @@ const VISION_IMAGE_MEDIA_TYPES: ReadonlySet<string> = new Set<VisionImageMediaTy
   "image/webp",
 ]);
 
-function isVisionImageMediaType(mime: string): mime is VisionImageMediaType {
+/** JPEG, PNG or WebP: what image editing and the provider's results decode. */
+export function isVisionImageMediaType(mime: string): mime is VisionImageMediaType {
   return VISION_IMAGE_MEDIA_TYPES.has(mime);
 }
 

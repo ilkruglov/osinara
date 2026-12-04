@@ -18,7 +18,7 @@ Rules that keep a turn short:
 
 1. One browser command per Bash call, bounded as `timeout --signal=TERM --kill-after=5s 45s agent-browser --session osinara-reader --engine lightpanda ...`. Never chain `open`, `wait`, `snapshot` in one command and never hide output with `>/dev/null`: the exit code and the error text are the only way to see what happened.
 2. After `open`, read the page with `read` (text) or `snapshot -c` (structure). Both take a second. `wait --load networkidle` is optional and never needed for `read`.
-3. The reader has no cookies, logins, profiles or screenshots, and some sites (VK) call it an outdated browser: for those, and for anything visual, use the browser tools (`browser_look` returns a screenshot and a description).
+3. The reader has no cookies, logins, profiles or screenshots, and some sites (VK) call it an outdated browser: for those, and for anything visual, use the browser tools (`browser_look` returns the screenshot itself for the model to see).
 4. If `open` times out, run `agent-browser --session osinara-reader --engine lightpanda session info --json` once. Retry the same URL once only when the session check shows a startup or runtime transient; otherwise say which site did not answer and move on. The sandbox refuses a command that already timed out unchanged (`AGENT_SANDBOX_RUNNER_REPEAT_WITHOUT_PROGRESS`), so a third attempt is impossible by design.
 5. A stuck reader is recovered with `close --all` and a fresh `open` in the same reader session, never with a new session name.
 6. A site that shows only a login wall (LinkedIn, most social profiles) stays closed without credentials; say so instead of trying other URLs of the same site.

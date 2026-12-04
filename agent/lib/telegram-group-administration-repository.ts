@@ -9,6 +9,8 @@
  * - `TelegramGroupAdministrationRepository`: injectable registration/removal/policy contract.
  * - `telegramGroupAdministrationRepository`: family-scoped group lifecycle operations.
  */
+import type { PoolClient } from "pg";
+
 import {
   SESSION_GROUP_ROTATION_LOCK_HASH_SEED,
   TELEGRAM_GROUP_TRUST_LOCK_HASH_SEED,
@@ -103,16 +105,21 @@ async function registerGroupOnce(input: TelegramGroupRegistration): Promise<{ gr
       TELEGRAM_GROUP_TRUST_LOCK_HASH_SEED,
     ]);
 
-    // A type change crosses a trust boundary, so replace the row and cascade all scoped data.
+    // A type change crosses a trust boundary, so replace the row and cascade all scoped data. The
+    // row is held as NO KEY UPDATE (the upsert below changes no key either, and the DELETE takes the
+    // stronger lock itself): a turn's preparation and a failing review hold the rotation lock or a
+    // session row and then check this row for a foreign key, while a registration that drops the
+    // image right waits for them; FOR UPDATE made that a deadlock (repeat reviews, 4 December 2026).
     const existing = await client.query<{
       family_id: string;
       id: string;
+      tool_allowlist: string[];
       type: RegisteredGroupType;
     }>(
-      `SELECT id, family_id, type
+      `SELECT id, family_id, type, tool_allowlist
      FROM telegram_groups
      WHERE telegram_chat_id = $1
-     FOR UPDATE`,
+     FOR NO KEY UPDATE`,
       [input.telegramChatId],
     );
     const current = existing.rows[0];
@@ -153,6 +160,12 @@ async function registerGroupOnce(input: TelegramGroupRegistration): Promise<{ gr
         "AGENT_GROUP_REGISTRATION_CONFLICT",
         "Группа уже принадлежит другой семье",
       );
+    }
+    // The same group keeps its sessions; a dropped image right starts them anew, as a policy update
+    // does, in this transaction (a type change deleted them above). The rotation lock serializes it
+    // with a topic's first preparation; held NO KEY UPDATE, the row does not cycle with it.
+    if (current !== undefined && current.type === input.type && revokesImageRight(current, input)) {
+      await requestCanonicalRotation(client, input.familyId, row.id);
     }
 
     await client.query("COMMIT");
@@ -201,6 +214,46 @@ async function removeRegistrationOnce(input: GroupRemoval): Promise<{ groupId: s
   } finally {
     client.release();
   }
+}
+
+/** The external group right whose revocation takes the group's photos out of its context. */
+const IMAGE_RIGHT = "inspect_workspace_image";
+
+function revokesImageRight(
+  current: { tool_allowlist: readonly string[] },
+  next: { toolAllowlist: readonly string[] },
+): boolean {
+  return current.tool_allowlist.includes(IMAGE_RIGHT) && !next.toolAllowlist.includes(IMAGE_RIGHT);
+}
+
+/**
+ * Asks every active canonical session of the group to start anew with its next turn, inside the
+ * caller's transaction; the number of sessions asked.
+ */
+async function requestCanonicalRotation(
+  client: PoolClient,
+  familyId: string,
+  groupId: string,
+): Promise<number> {
+  // Session preparation takes the same group-wide lock before its route lock. Once acquired, the
+  // following statement sees every canonical generation committed before this request.
+  await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, $2))", [
+    groupId,
+    SESSION_GROUP_ROTATION_LOCK_HASH_SEED,
+  ]);
+  // Canonical rows represent main chat and forum topics. Parked task sessions retain the exact Eve
+  // state and requester binding needed to finish or deny their pending operation safely.
+  const rotated = await client.query<{ id: string }>(
+    `UPDATE conversation_sessions
+        SET rotation_requested_at = now()
+      WHERE family_id = $1
+        AND group_id = $2
+        AND kind = 'canonical'
+        AND retired_at IS NULL
+      RETURNING id`,
+    [familyId, groupId],
+  );
+  return rotated.rowCount ?? 0;
 }
 
 export const telegramGroupAdministrationRepository: TelegramGroupAdministrationRepository = {
@@ -284,30 +337,13 @@ export const telegramGroupAdministrationRepository: TelegramGroupAdministrationR
         );
       }
 
-      // Session preparation takes the same group-wide lock before its route lock. Once acquired,
-      // the following statement sees every canonical generation committed before this request.
-      await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, $2))", [
+      const requestedCanonicalSessions = await requestCanonicalRotation(
+        client,
+        input.familyId,
         group.id,
-        SESSION_GROUP_ROTATION_LOCK_HASH_SEED,
-      ]);
-
-      // Canonical rows represent main chat and forum topics. Parked task sessions retain the exact
-      // Eve state and requester binding needed to finish or deny their pending operation safely.
-      const rotated = await client.query<{ id: string }>(
-        `UPDATE conversation_sessions
-            SET rotation_requested_at = now()
-          WHERE family_id = $1
-            AND group_id = $2
-            AND kind = 'canonical'
-            AND retired_at IS NULL
-          RETURNING id`,
-        [input.familyId, group.id],
       );
       await client.query("COMMIT");
-      return {
-        groupId: group.id,
-        requestedCanonicalSessions: rotated.rowCount ?? 0,
-      };
+      return { groupId: group.id, requestedCanonicalSessions };
     } catch (error) {
       await client.query("ROLLBACK");
       throw error;
@@ -343,9 +379,10 @@ export const telegramGroupAdministrationRepository: TelegramGroupAdministrationR
         family_id: string;
         id: string;
         memory_review_enabled: boolean;
+        tool_allowlist: string[];
         type: RegisteredGroupType;
       }>(
-        `SELECT id, family_id, type, memory_review_enabled
+        `SELECT id, family_id, type, memory_review_enabled, tool_allowlist
          FROM telegram_groups
          WHERE telegram_chat_id = $1
          FOR NO KEY UPDATE`,
@@ -386,6 +423,11 @@ export const telegramGroupAdministrationRepository: TelegramGroupAdministrationR
       // entry, and the period it was off would otherwise be reviewed, and paid for, in full.
       if (input.memoryReview === true && group.memory_review_enabled === false) {
         await restartMemoryReviewAtJournalEnd(client, group.id);
+      }
+      // The group's photos are in its session history and go to the model with every next turn;
+      // a revoked image right starts the context anew (plan 2026-12-03, review 4 December 2026).
+      if (revokesImageRight(group, input)) {
+        await requestCanonicalRotation(client, input.familyId, group.id);
       }
 
       await client.query("COMMIT");

@@ -31,6 +31,11 @@ import {
 } from "./telegram-on-message-context.js";
 import { escapeUntrustedContextJson } from "./untrusted-context-json.js";
 import { telegramForwardMarker, withForwardMarker } from "./telegram-message-policy.js";
+import {
+  turnMessageContent,
+  unavailableImagesContext,
+  type TurnImages,
+} from "./attachments/telegram-turn-images.js";
 
 /**
  * Eve 0.40 answers an open question with the raw reply text and drops the prepared envelope
@@ -38,7 +43,7 @@ import { telegramForwardMarker, withForwardMarker } from "./telegram-message-pol
  * delivery context still reaches the model. This is that exact condition, kept in step with the
  * vendored channel, whose version this fork does not change.
  */
-function envelopeReplacedByReplyText(
+export function envelopeReplacedByReplyText(
   message: TelegramMessage,
   replyHandling: "message" | undefined,
 ): boolean {
@@ -90,6 +95,8 @@ export function buildTelegramTurnResult(input: {
   timelineEntryId: string;
   timezone: string | null;
   turnContext: PreparedTelegramGroupTurnContext;
+  /** Photos of the current message and its reply target the model sees in its own request. */
+  turnImages: TurnImages;
   turnStartedAt: Date;
 }): TelegramInboundResult {
   const context = [
@@ -104,13 +111,15 @@ export function buildTelegramTurnResult(input: {
   }
   if (input.lazyAttachments.length > 0)
     context.push(formatTelegramAttachmentReferences(input.lazyAttachments));
+  const answersOpenQuestion = envelopeReplacedByReplyText(input.message, input.replyHandling);
+  const missingImages = unavailableImagesContext(input.turnImages);
+  if (missingImages !== null) context.push(missingImages);
   if (input.pendingDelivery) context.push(input.pendingDelivery.context);
   if (input.shownDuringTurn) context.push(alreadySeenTurnContext(input.shownDuringTurn));
   if (input.shownEarlierInSeries)
     context.push(alreadySeenSeriesContext(input.shownEarlierInSeries));
   if (input.turnInterjectionMarker)
     context.push(turnInterjectionMarkerContext(input.turnInterjectionMarker));
-  const answersOpenQuestion = envelopeReplacedByReplyText(input.message, input.replyHandling);
   // The envelope carries the quote on an ordinary turn; a second copy would read as another quote.
   if (input.replyQuotedText && answersOpenQuestion) {
     context.push(formatTelegramReplyQuote(input.replyQuotedText));
@@ -188,7 +197,7 @@ export function buildTelegramTurnResult(input: {
     },
     context,
     continuationToken: input.appSession.continuationToken,
-    message: input.turnContext.durableMessage,
+    message: turnMessageContent(input.turnContext.durableMessage, input.turnImages.images),
     ...(input.replyHandling === undefined ? {} : { replyHandling: input.replyHandling }),
     // A forward answering Mia's question: Eve answers with this text, the mark of the forward kept.
     ...(forward !== null && answersOpenQuestion

@@ -3,7 +3,7 @@
  *
  * Constructs covered:
  * - open refuses non-http and blocked hosts; a look returns numbered elements, the screenshot path
- *   and the vision view, and stores the look.
+ *   and its screenshot, and stores the look.
  * - act refuses a stale epoch and an unknown number; a gated click is parked, not performed; a
  *   profile fill puts the value into the page and records the field without returning the value.
  * - confirm performs only the parked click, refuses a mismatch, and does nothing on a changed page.
@@ -16,8 +16,13 @@ import { AppError } from "../app-error.js";
 import { ModelFacingError } from "../model-facing-error.js";
 import { noteBrowserRestart } from "./browser-restarts.js";
 import type { BrowserDriver } from "./browser-driver.js";
-import { type BrowserToolDependencies, createBrowserTools } from "./browser-tools.js";
+import {
+  type BrowserToolDependencies,
+  SCREENSHOT_NOT_SHOWN,
+  createBrowserTools,
+} from "./browser-tools.js";
 import type { BrowserLook, PendingClick } from "./look-repository.js";
+import { workspaceImageModelOutput } from "../workspaces/workspace-image-inspection.js";
 
 function context(chat: "external" | "family" | "private" = "private"): ToolContext {
   const attributes =
@@ -94,7 +99,8 @@ const PAGE = {
 
 function harness(
   options: {
-    vision?: string | null;
+    image?: { base64: string; mediaType: string } | null;
+    imageReadFails?: boolean;
     actOk?: boolean;
     urlAfter?: string;
     emptyLooks?: number;
@@ -102,7 +108,7 @@ function harness(
     actReason?: string;
     profile?: Record<string, { domains: string[]; value: string }>;
     screenshotRestarts?: boolean;
-    restartDuringVision?: boolean;
+    restartDuringImageRead?: boolean;
     restartDuringSave?: boolean;
     sandbox?: string;
   } = {},
@@ -239,16 +245,14 @@ function harness(
       saved.push(input);
       return { domains: [...input.domains], value: input.value };
     },
-    vision: async () => {
-      if (options.restartDuringVision) noteBrowserRestart(options.sandbox ?? "sbx-1");
-      return visionAnswer();
+    screenshot: async () => {
+      if (options.restartDuringImageRead) noteBrowserRestart(options.sandbox ?? "sbx-1");
+      if (options.imageReadFails) throw new Error("read failed");
+      return options.image === undefined
+        ? { base64: "QUJD", mediaType: "image/png" }
+        : options.image;
     },
   };
-  function visionAnswer() {
-    return options.vision === undefined
-      ? '{"screen":"выбор услуг","selected":["Мужская стрижка"],"blockers":[],"note":""}'
-      : options.vision;
-  }
   return {
     approvalEvidence,
     calls,
@@ -312,28 +316,57 @@ describe("browser tools", () => {
     });
     expect(restarted.looks()).toBeNull();
     expect(restarted.calls.some((call) => call[0] === "clear")).toBe(false);
-    // Another tool restarted the browser while the look waited for vision.
-    const raced = harness({ restartDuringVision: true, sandbox: "sbx-vision" });
+    // Another tool restarted the browser while the look read its screenshot.
+    const raced = harness({ restartDuringImageRead: true, sandbox: "sbx-vision" });
     await expect(
       raced.tools.browser_open.execute({ url: "https://x.yclients.com/book?o=1" }, context()),
     ).rejects.toMatchObject({ code: "AGENT_BROWSER_RESTARTED" });
     expect(raced.looks()).toBeNull();
   });
 
-  it("opens only http(s) outside blocked hosts and returns a numbered look with the vision view", async () => {
+  // Review, 4 December 2026: a screenshot taken but not read looked like a look without one.
+  it("says the screenshot was not shown when reading it failed", async () => {
+    const { tools } = harness({ imageReadFails: true });
+
+    const opened = (await tools.browser_open.execute(
+      { url: "https://x.yclients.com/book?o=1" },
+      context(),
+    )) as Record<string, unknown>;
+
+    expect(opened.image).toBeUndefined();
+    expect(opened.screenshot).toMatch(/^shots\//u);
+    expect(opened.screenshotNotShown).toBe(SCREENSHOT_NOT_SHOWN);
+    const withoutImage = (await harness({ image: null }).tools.browser_open.execute(
+      { url: "https://x.yclients.com/book?o=1" },
+      context(),
+    )) as Record<string, unknown>;
+    expect(withoutImage.screenshotNotShown).toBeUndefined();
+  });
+
+  it("opens only http(s) outside blocked hosts and returns a numbered look with its screenshot", async () => {
     const { calls, tools } = harness();
     await expect(
       tools.browser_open.execute({ url: "https://t.me/+7999" }, context()),
     ).rejects.toMatchObject({ code: "AGENT_BROWSER_FORBIDDEN" });
 
-    const out = (await tools.browser_open.execute(
+    const opened = await tools.browser_open.execute(
       { url: "https://x.yclients.com/book?o=1" },
       context(),
-    )) as { elements: string; epoch: string; screenshot: string; view: { screen: string } };
+    );
+    const out = opened as { elements: string; epoch: string; image: unknown; screenshot: string };
 
     expect(out.elements).toContain("[3] button Оплатить 1500 ₽");
     expect(out.screenshot).toMatch(/^shots\/look-[a-z0-9]+-1\.png$/u);
-    expect(out.view.screen).toBe("выбор услуг");
+    // The model sees the screenshot itself (3 December 2026), no separate vision call describes it.
+    expect(out.image).toEqual({ base64: "QUJD", mediaType: "image/png" });
+    expect(tools.browser_open.toModelOutput).toBe(workspaceImageModelOutput);
+    expect(workspaceImageModelOutput(opened)).toMatchObject({
+      type: "content",
+      value: [
+        { type: "text" },
+        { data: { data: "QUJD", type: "data" }, mediaType: "image/png", type: "file" },
+      ],
+    });
     expect(calls.map((c) => c[0])).toEqual(["open", "settle", "mark", "screenshot", "clear"]);
     expect(calls.find((c) => c[0] === "screenshot")![1]).toMatch(
       /^\/workspace\/personal\/shots\//u,

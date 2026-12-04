@@ -36,6 +36,17 @@ import {
   type MemoryThreadNoticeDeliveryRepository,
 } from "./telegram-memory-thread-notice.js";
 import { telegramRepository, type TelegramRepository } from "./telegram-repository.js";
+import { downloadTelegramAttachment } from "./attachments/telegram-attachment-download.js";
+import {
+  loadTurnImages,
+  type TurnImageSource,
+  type TurnImages,
+} from "./attachments/telegram-turn-images.js";
+import { primaryReadsImages } from "./model-registry.js";
+import { loadCurrentExternalGroupCapabilities } from "./tool-policy/external-group-live-policy.js";
+import { inspectWorkspaceImage } from "./workspaces/workspace-image-inspection.js";
+import type { WorkspaceImageLocation } from "./workspaces/workspace-image-source.js";
+import type { WorkspaceAuthorization } from "./workspaces/workspace-repository.js";
 import { memoryReviewRepository } from "./memory-review/memory-review-repository.js";
 import {
   buildTelegramMemoryContext,
@@ -84,6 +95,18 @@ export interface TelegramMessageRepositories {
     typeof turnInterjectionRepository,
     "findDeliveredContentKind" | "findDeliveredContentKinds"
   >;
+  /** Photos of the current message and its reply target, for the model's own request. */
+  turnImages: {
+    /** The external group's image right as it stands now, read right before a download. */
+    allowedInExternalGroup(group: { familyId: string; groupId: string }): Promise<boolean>;
+    enabled: boolean;
+    load(sources: readonly TurnImageSource[]): Promise<TurnImages>;
+    /** An earlier photo of the person, read with the workspace reader's rights checks. */
+    view(
+      auth: WorkspaceAuthorization,
+      location: WorkspaceImageLocation,
+    ): Promise<{ base64: string; mediaType: string } | null>;
+  };
   /** Removes a whisper's placeholder and reads memory for it without the group's skill hint. */
   whisper: TelegramWhisperTurnDependencies["whisper"];
 }
@@ -104,6 +127,16 @@ export const productionTelegramMessageRepositories = {
   proactiveDeliveries: proactiveDeliveryRepository,
   session: sessionRepository,
   sessionHandoff: { prepare: (input) => prepareSessionHandoff(input) },
+  turnImages: {
+    allowedInExternalGroup: async (group) =>
+      (await loadCurrentExternalGroupCapabilities(group)).has("inspect_workspace_image"),
+    enabled: primaryReadsImages,
+    load: (sources) => loadTurnImages(sources, downloadTelegramAttachment),
+    async view(auth, location) {
+      const result = await inspectWorkspaceImage(auth, location);
+      return "image" in result ? result.image : null;
+    },
+  },
   turnInterjections: turnInterjectionRepository,
   telegram: telegramRepository,
   timeline: conversationTimelineRepository,

@@ -3,7 +3,7 @@
  *
  * Exports:
  * - `primaryModel`: configured protocol-native text model for the Eve agent loop.
- * - `visionModel`: independently selected model, or `null` when image input is unsupported.
+ * - `primaryReadsImages`: the primary model sees images in its own request.
  * - `browserWorkerModel`: the primary model at low reasoning effort for the browser worker, whose
  *   steps are one action each and whose latency is what a person waits through.
  * - `sessionHandoffModel`: the primary model without reasoning for the summary a rotating session
@@ -31,24 +31,11 @@ export const primaryModel = createConfiguredLanguageModel({
 });
 const visionConfig = modelProviderConfig.agent.models.vision;
 
-/** The shared transport with the vision model's own reasoning effort where the protocol has one. */
-export function visionTransport(
-  transport: ModelProviderConfig["agent"]["transport"],
-  vision: ModelProviderConfig["agent"]["models"]["vision"],
-): ModelProviderConfig["agent"]["transport"] {
-  if (!vision.supportsImageInput || vision.reasoningEffort === undefined) return transport;
-  if (transport.protocol !== "deepseek-responses") return transport;
-  return { ...transport, reasoning: { effort: vision.reasoningEffort } };
-}
-
-export const visionModel = visionConfig.supportsImageInput
-  ? createConfiguredLanguageModel({
-      apiKey: agentModelApiKey,
-      maxOutputTokens: visionConfig.maxOutputTokens,
-      modelId: visionConfig.id,
-      transport: visionTransport(modelProviderConfig.agent.transport, visionConfig),
-    })
-  : null;
+/**
+ * The primary model reads images in its own request: the same DeepSeek model serves text and
+ * vision over all three of its protocols (api-docs.deepseek.com/guides/vision, 3 December 2026).
+ */
+export const primaryReadsImages = visionConfig.supportsImageInput;
 
 // Voice is an explicit optional capability and never falls back to the agent transport.
 export const voiceTranscriptionModel =

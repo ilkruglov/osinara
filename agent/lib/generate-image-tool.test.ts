@@ -256,6 +256,25 @@ describe("generate_image", () => {
     expect(deps.client.generate).not.toHaveBeenCalled();
   });
 
+  // Repeat review, 4 December 2026: the reader passes a GIF (the model sees its first frame), and
+  // editing refused it only after reserving the operation; a stop in between left "unknown".
+  it("refuses a source editing cannot decode before reserving the operation", async () => {
+    const deps = dependencies();
+    deps.readImage.mockResolvedValue({ bytes: Buffer.from("gif"), mediaType: "image/gif" });
+
+    await expect(
+      createGenerateImageTool(deps as never).execute(
+        { ...INPUT, images: [{ path: "cat.gif", scope: "personal" }] },
+        context(),
+      ),
+    ).rejects.toMatchObject({
+      code: "AGENT_IMAGE_EDITING_INPUT_INVALID",
+      contract: { field: "images[0]", retryable: true, sideEffectStatus: "not_started" },
+    });
+    expect(deps.operations.begin).not.toHaveBeenCalled();
+    expect(deps.client.generate).not.toHaveBeenCalled();
+  });
+
   // Repeat review, 23 November 2026: a replay of a call the ledger already holds, its source since
   // replaced by a file the reader refuses, was told to take another source; doing so under a new
   // call ordered a second paid picture. The replay answers as a refused read did before.

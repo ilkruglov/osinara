@@ -12,6 +12,7 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("../../lib/model-registry.js", () => ({
   browserWorkerModel: { modelId: "worker", provider: "test" },
+  primaryReadsImages: false,
 }));
 
 const { default: worker } = await import("./agent.js");

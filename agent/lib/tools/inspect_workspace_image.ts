@@ -2,7 +2,8 @@
  * Persistent workspace image inspection tool.
  *
  * Export:
- * - Eve `inspect_workspace_image` tool over a path, Telegram inbox, or opaque journal reference.
+ * - Eve `inspect_workspace_image` tool: the image itself, from a path, the Telegram inbox, or an
+ *   opaque journal reference, for the model to see.
  *
  * Key constructs:
  * - Object-shaped model schema avoids root anyOf in Eve descriptors.
@@ -12,7 +13,10 @@ import { defineTool } from "eve/tools";
 import { z } from "zod";
 
 import { requireWorkspaceAuthorization } from "../workspaces/workspace-context.js";
-import { inspectWorkspaceImage } from "../workspaces/workspace-image-inspection.js";
+import {
+  inspectWorkspaceImage,
+  workspaceImageModelOutput,
+} from "../workspaces/workspace-image-inspection.js";
 import {
   requireInputRecord,
   requireOnlyFields,
@@ -24,13 +28,7 @@ import {
 
 const INPUT_ERROR_CODE = "AGENT_WORKSPACE_IMAGE_INPUT_INVALID";
 const SCOPES = ["personal", "family", "group"] as const;
-const TOP_LEVEL_FIELDS = [
-  "attachmentId",
-  "path",
-  "question",
-  "scope",
-  "telegramMessageId",
-] as const;
+const TOP_LEVEL_FIELDS = ["attachmentId", "path", "scope", "telegramMessageId"] as const;
 const TELEGRAM_MESSAGE_ID_PATTERN = /^\d+$/u;
 
 const inspectWorkspaceImageSchema = z
@@ -49,11 +47,6 @@ const inspectWorkspaceImageSchema = z
         "Путь относительно корня выбранного scope, например photos/image.png; не добавляй имя scope в начало",
       )
       .optional(),
-    question: z
-      .string()
-      .min(1)
-      .max(4_000)
-      .describe("Обязательный конкретный вопрос к vision-модели об изображении"),
     scope: z
       .enum(SCOPES)
       .describe("Обязательная область, относительно корня которой разрешается path"),
@@ -82,12 +75,7 @@ function requireImageInput(input: Record<string, unknown>) {
       "Для inspect_workspace_image передайте ровно один источник: attachmentId, path или telegramMessageId",
     );
   }
-  const common = {
-    question: requiredString(input, "question", INPUT_ERROR_CODE, "Что изображено?", {
-      maxLength: 4_000,
-    }),
-    scope: requiredEnum(input, "scope", SCOPES, INPUT_ERROR_CODE),
-  };
+  const common = { scope: requiredEnum(input, "scope", SCOPES, INPUT_ERROR_CODE) };
   if (attachmentId !== undefined) {
     return {
       ...common,
@@ -111,11 +99,11 @@ function requireImageInput(input: Record<string, unknown>) {
 }
 
 const TOOL_DESCRIPTION = [
-  "Когда использовать: ответить на конкретный вопрос об изображении из workspace или Telegram через vision-модель.",
+  "Когда использовать: посмотреть изображение из workspace или Telegram, которого нет в текущем сообщении и в сообщении, на которое оно отвечает; их фото ты уже видишь в запросе.",
   "Не использовать: не передавай несколько источников и не используй tool для не-графических файлов.",
-  'Вход: для reply ancestry или <telegram_attachment_refs> передай attachmentId; для текущего Telegram-вложения используй {"telegramMessageId":"773","scope":"personal","question":"Что изображено?"}; для файла используй относительный path {"path":"photos/image.png","scope":"personal","question":"Что изображено?"}. Передавай ровно один источник.',
-  "Результат: analysis, фактические path и scope; анализ не сохраняет Telegram bytes в workspace.",
-  "Ошибка: исправь источник или вопрос только если retryable=true; provider failure автоматически не повторяй.",
+  'Вход: для фото из ленты или <telegram_attachment_refs> передай attachmentId; для Telegram-вложения по номеру сообщения {"telegramMessageId":"773","scope":"personal"}; для файла относительный path {"path":"photos/image.png","scope":"personal"}. Передавай ровно один источник.',
+  "Результат: само изображение, его path и scope; Telegram bytes в workspace не сохраняются.",
+  "Ошибка: исправь источник только если retryable=true.",
 ].join(" ");
 
 export default defineTool({
@@ -125,9 +113,8 @@ export default defineTool({
     const payload = requireImageInput(
       requireInputRecord(input, "inspect_workspace_image", INPUT_ERROR_CODE),
     );
-    return await inspectWorkspaceImage(requireWorkspaceAuthorization(ctx), {
-      ...payload,
-      abortSignal: ctx.abortSignal,
-    });
+    return await inspectWorkspaceImage(requireWorkspaceAuthorization(ctx), payload);
   },
+  // The model sees the image itself, not a description of it (3 December 2026).
+  toModelOutput: workspaceImageModelOutput,
 });

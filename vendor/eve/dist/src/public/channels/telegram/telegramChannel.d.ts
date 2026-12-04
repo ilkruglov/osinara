@@ -1,3 +1,4 @@
+import type { UserContent } from "ai";
 import type { TelegramInstrumentationMetadata } from "#public/channels/telegram/index.js";
 import type { SessionAuthContext, TurnPolicy } from "#channel/types.js";
 import type { SessionContext } from "#public/definitions/callback-context.js";
@@ -79,7 +80,8 @@ export type TelegramInboundResult = {
   readonly auth: SessionAuthContext | null;
   readonly context?: readonly string[];
   readonly continuationToken?: string;
-  readonly message?: string;
+  /** Osinara: text, or text with image file parts the model sees in its own request. */
+  readonly message?: string | UserContent;
   readonly replyHandling?: "message";
   /** Osinara: the text that answers a pending question in place of the raw text (a forward keeps its mark). */
   readonly replyText?: string;

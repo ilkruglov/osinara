@@ -6,6 +6,28 @@ import {
   isAuthorizationSignal,
 } from "#harness/authorization.js";
 import { withToolOutputSerializationError } from "#harness/tool-output-serialization.js";
+/* Osinara: the event of a tool result carries no image bytes. The model gets the image from the
+   session history, where the payload blobs store it once; the stream stored every screenshot whole
+   (review, 4 December 2026). An image is named by its type and the size of what was left out. */
+function withoutImageBytes(e) {
+  if (Array.isArray(e)) return e.map(withoutImageBytes);
+  if (e === null || typeof e != `object`) return e;
+  let t = Object.getPrototypeOf(e);
+  if (t !== Object.prototype && t !== null) return e;
+  if (typeof e.mediaType == `string` && e.mediaType.startsWith(`image/`)) {
+    if (typeof e.base64 == `string`) {
+      let { base64: n, ...r } = e;
+      return { ...r, omittedBase64Characters: n.length };
+    }
+    if ((e.type === `file` || e.type === `media` || e.type === `image-data`) && e.data !== void 0) {
+      let { data: n, ...r } = e;
+      return { ...r, omittedData: !0 };
+    }
+  }
+  let n = {};
+  for (let [r, i] of Object.entries(e)) n[r] = withoutImageBytes(i);
+  return n;
+}
 function toJsonValue(e) {
   return isAuthorizationSignal(e)
     ? parseJsonValue(
@@ -15,7 +37,7 @@ function toJsonValue(e) {
       )
     : isAuthorizationPendingModelOutput(e)
       ? parseJsonValue(authorizationPendingAsJsonObject(e))
-      : parseJsonValue(e === void 0 ? null : e);
+      : parseJsonValue(e === void 0 ? null : withoutImageBytes(e));
 }
 function createRuntimeToolResultFromValue(e) {
   let t = {
