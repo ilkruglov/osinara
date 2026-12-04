@@ -15,6 +15,7 @@ import {
   KNOWLEDGE_SKILL_CAPABILITY,
   KNOWLEDGE_SKILL_NAMES,
 } from "../group-skills/knowledge-skills.js";
+import { externalImageSearchGranted } from "./image-search-availability.js";
 
 function modelInvocation(name: string): string {
   const memoryAction = /^manage_memory\.(edit|delete|undo)$/u.exec(name)?.[1];
@@ -78,7 +79,17 @@ export function externalGroupCapabilityInstructions(
           : []),
       ]
     : [];
-  const completeSurface = [...effectiveCapabilities, ...applicationCore];
+  // Not a grant of its own: it comes with the image and the search right together.
+  const derived = externalImageSearchGranted(allowed, options.scheduledRun)
+    ? [
+        {
+          name: "search_image",
+          usage:
+            "найти картинку группы в интернете по самой картинке: кто или что на ней и откуда она",
+        },
+      ]
+    : [];
+  const completeSurface = [...effectiveCapabilities, ...derived, ...applicationCore];
   const usage = completeSurface
     .map(({ name, usage: description }) => `- ${modelInvocation(name)}: ${description}.`)
     .join("\n");

@@ -116,12 +116,12 @@ export const EXTERNAL_GROUP_CAPABILITY_CATALOG = [
   },
   {
     name: "web_fetch",
-    usage: "безопасно загрузить текст HTTP(S)-страницы через контролируемый сетевой шлюз",
+    usage: "прочитать текст HTTP(S)-страницы по ссылке через сервис чтения страниц DeepSeek",
   },
   {
     name: "web_search",
     usage:
-      "искать в интернете провайдерским поиском модели; выполняется на стороне провайдера, отзыв права действует со следующего шага модели",
+      "искать в интернете через поисковый сервис DeepSeek; вместе с правом на картинки даёт поиск по картинке",
   },
 ] as const satisfies readonly ExternalGroupCapability[];
 
@@ -166,9 +166,8 @@ export const ALWAYS_AVAILABLE_SANDBOX_FILE_TOOL_NAMES = capabilityNames(
 // Application tools are emitted per mode, so an external group never sees a descriptor it cannot
 // use. Eve 0.40.0 allows same-name overrides but not per-mode removal, so forbidden built-ins still
 // receive explicit denial definitions while file built-ins receive guarded same-name wrappers.
-// `web_fetch` is conditionally denied because a local controlled override is grantable.
-// DeepSeek web_search uses a local executor with a live grant check. Other providers retain native
-// search, whose descriptor is released only while the current step's policy carries the grant.
+// `web_fetch` and `web_search` are denied unless granted: their local executors (DeepSeek's Fetch
+// and Search APIs) then replace them with a live grant check on every call.
 export const FRAMEWORK_TOOLS_DENIED_IN_EXTERNAL_GROUPS = [
   "agent",
   "ask_question",

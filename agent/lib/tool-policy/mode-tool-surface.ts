@@ -59,9 +59,11 @@ import sendWidget from "../tools/send_widget.js";
 import { EXTERNAL_SEND_WIDGET_PRESENTATION } from "../telegram-widgets/send-widget-tool.js";
 import { TELEGRAM_WIDGETS_ENABLED } from "../telegram-widgets/telegram-widget-availability.js";
 import { removeGroupFileTool } from "../workspaces/remove-group-file-tool.js";
+import webFetch from "../tools/web_fetch.js";
 import webSearch, { LOCAL_WEB_SEARCH_AVAILABLE } from "../tools/web_search.js";
-import { controlledWebFetchTool } from "./controlled-web-fetch.js";
 import { EXTERNAL_GROUP_FILE_TOOLS } from "./external-group-file-tools.js";
+import { externalImageSearchTool } from "./external-image-search-tool.js";
+import { externalImageSearchGranted } from "./image-search-availability.js";
 import { authorizeCurrentExternalGroupCapability } from "./external-group-live-policy.js";
 import { resolveExternalGroupPolicyIdentity } from "./external-group-policy.js";
 import { scheduledExternalTool } from "./scheduled-external-tool.js";
@@ -211,7 +213,7 @@ const EXTERNAL_DIRECT_TOOLS: Readonly<Record<DirectExternalToolName, AnyToolDefi
   send_workspace_file: sendWorkspaceFile as unknown as AnyToolDefinition,
   send_workspace_image: sendWorkspaceImage as unknown as AnyToolDefinition,
   send_widget: sendWidget as unknown as AnyToolDefinition,
-  web_fetch: controlledWebFetchTool as unknown as AnyToolDefinition,
+  web_fetch: webFetch as unknown as AnyToolDefinition,
   web_search: webSearch as unknown as AnyToolDefinition,
 };
 
@@ -396,6 +398,10 @@ function buildExternalToolSurface(
     if (definition === undefined) continue;
     surface[capability] = allowedDirectTool(capability as DirectExternalToolName, definition);
   }
+  // Search by a picture needs both the image and the search right (plan 2026-12-03, part 3).
+  if (externalImageSearchGranted(allowed, scheduledRun)) {
+    surface.search_image = externalImageSearchTool();
+  }
   // generate_image now only saves into the workspace, so a chat allowed to draw must be able to
   // show the result even when the owner granted nothing else.
   if (imageGenerationAllowed && surface.send_workspace_image === undefined) {
@@ -468,10 +474,12 @@ const TRUSTED_SCHEDULED_SURFACES: Readonly<Record<"family" | "private", ToolMap>
     Object.entries(TRUSTED_APPLICATION_SURFACES).map(([environment, surface]) => {
       // A scheduled turn can read chat instructions but has no user source for prompt or memory writes.
       // Nor for health journal entries: a scheduled summary reads the journal, it records nothing.
+      // Nor a search by a picture: a scheduled run has no picture someone asked about.
       const {
         manage_behavior_preference: _manageBehaviorPreference,
         manage_skill: _manageSkill,
         remember: _remember,
+        search_image: _searchImage,
         ...readOnlyPromptSurface
       } = surface;
       return [environment, withoutTools(readOnlyPromptSurface, HEALTH_JOURNAL_WRITE_TOOL_NAMES)];

@@ -41,6 +41,7 @@ import {
   HEALTH_JOURNAL_WRITE_TOOL_NAMES,
   TRUSTED_MODE_TOOLS,
 } from "./trusted-mode-tool-catalog.js";
+import webFetch from "../tools/web_fetch.js";
 import { TURN_INTERJECTION_FRAMEWORK_TOOL_NAMES } from "../turn-interjection/turn-interjection-surface.js";
 import { FRAMEWORK_TOOLS_DENIED_IN_EXTERNAL_GROUPS } from "./group-tool-catalog.js";
 
@@ -171,23 +172,15 @@ describe("trusted mode tool surfaces", () => {
     }
   });
 
-  it("re-describes web_fetch in a trusted zone without replacing Eve's executor", () => {
+  // Plan 2026-12-03, part 3: DeepSeek's Fetch API replaces Eve's built-in fetch under the same name.
+  it("reads pages in a trusted zone with the same Fetch API tool as an external group", () => {
     for (const environment of ["private", "family"] as const) {
       const surface = buildModeToolSurface({ environment });
       const tool = surface.web_fetch as unknown as { description: string; execute: unknown };
-      expect(tool.description).toContain("web_search");
       expect(typeof tool.execute).toBe("function");
     }
-    // The catalog entry spreads Eve's definition, so the executor is Eve's own before wrapping.
-    {
-      const catalogTool = TRUSTED_MODE_TOOLS.web_fetch as unknown as {
-        execute: unknown;
-        inputSchema: unknown;
-      };
-      const eve = eveWebFetch as unknown as { execute: unknown; inputSchema: unknown };
-      expect(catalogTool.execute).toBe(eve.execute);
-      expect(catalogTool.inputSchema).toBe(eve.inputSchema);
-    }
+    expect(TRUSTED_MODE_TOOLS.web_fetch).toBe(webFetch);
+    expect(TRUSTED_MODE_TOOLS.web_fetch).not.toBe(eveWebFetch);
   });
 
   it("keeps HITL approval configuration after dynamic emission", () => {

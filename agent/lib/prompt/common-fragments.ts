@@ -91,6 +91,10 @@ export const MEMORY_EXACT_DUPLICATE_HANDLING =
 export const IMAGE_INSPECTION_CONTRACT =
   "Фото текущего сообщения, его серии и сообщения, на которое оно отвечает, ты видишь в запросе сама. Другое изображение открывай через `inspect_workspace_image`: ровно один источник и разрешённый scope, инструмент вернёт саму картинку. Пока не увидела картинку, не описывай её; `AGENT_WORKSPACE_IMAGE_INPUT_INVALID` исправляй по ошибке. Что видно, называй как видно; кто это, какой мем, бренд, модель, место: догадка, называй её догадкой или подтверди источником.";
 
+/** Where search by a picture is available (plan 2026-12-03, part 3); no dashes or guillemets. */
+export const IMAGE_SEARCH_RULE =
+  "Кто или что на картинке и откуда она, подтверждай поиском по самой картинке через `search_image`; если он ничего не нашёл, твоё опознание остаётся догадкой.";
+
 export const SEND_WORKSPACE_FILE_RULES =
   "Файл отправляй по явной просьбе только через `send_workspace_file` с актуальным относительным path. `photo` выбирай лишь для показа изображения, иначе `document`; короткую подпись передавай в caption, длинный текст — отдельным сообщением.";
 

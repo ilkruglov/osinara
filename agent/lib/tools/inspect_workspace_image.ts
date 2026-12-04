@@ -5,98 +5,24 @@
  * - Eve `inspect_workspace_image` tool: the image itself, from a path, the Telegram inbox, or an
  *   opaque journal reference, for the model to see.
  *
- * Key constructs:
- * - Object-shaped model schema avoids root anyOf in Eve descriptors.
- * - Input validation enforces exactly one image source before workspace authorization.
+ * Key construct:
+ * - The image source is checked by `workspace-image-input.ts`, shared with `search_image`.
  */
 import { defineTool } from "eve/tools";
 import { z } from "zod";
 
+import { requireInputRecord } from "../tool-input-validation.js";
 import { requireWorkspaceAuthorization } from "../workspaces/workspace-context.js";
+import {
+  requireImageLocation,
+  WORKSPACE_IMAGE_SOURCE_SCHEMA,
+} from "../workspaces/workspace-image-input.js";
 import {
   inspectWorkspaceImage,
   workspaceImageModelOutput,
 } from "../workspaces/workspace-image-inspection.js";
-import {
-  requireInputRecord,
-  requireOnlyFields,
-  requiredEnum,
-  requiredString,
-  requiredUuid,
-  toolInputError,
-} from "../tool-input-validation.js";
 
 const INPUT_ERROR_CODE = "AGENT_WORKSPACE_IMAGE_INPUT_INVALID";
-const SCOPES = ["personal", "family", "group"] as const;
-const TOP_LEVEL_FIELDS = ["attachmentId", "path", "scope", "telegramMessageId"] as const;
-const TELEGRAM_MESSAGE_ID_PATTERN = /^\d+$/u;
-
-const inspectWorkspaceImageSchema = z
-  .object({
-    attachmentId: z
-      .uuid()
-      .describe(
-        "UUID вложения из <telegram_attachment_refs> или журнала; не передавай вместе с path или telegramMessageId",
-      )
-      .optional(),
-    path: z
-      .string()
-      .min(1)
-      .max(512)
-      .describe(
-        "Путь относительно корня выбранного scope, например photos/image.png; не добавляй имя scope в начало",
-      )
-      .optional(),
-    scope: z
-      .enum(SCOPES)
-      .describe("Обязательная область, относительно корня которой разрешается path"),
-    telegramMessageId: z
-      .string()
-      .regex(TELEGRAM_MESSAGE_ID_PATTERN)
-      .describe(
-        "Числовой ID текущего Telegram-сообщения; не передавай вместе с attachmentId или path",
-      )
-      .optional(),
-  })
-  .passthrough();
-
-function requireImageInput(input: Record<string, unknown>) {
-  requireOnlyFields(input, TOP_LEVEL_FIELDS, "inspect_workspace_image", INPUT_ERROR_CODE);
-  const path = input.path;
-  const attachmentId = input.attachmentId;
-  const telegramMessageId = input.telegramMessageId;
-  const hasPath = path !== undefined;
-  const sourceCount = [attachmentId, path, telegramMessageId].filter(
-    (value) => value !== undefined,
-  ).length;
-  if (sourceCount !== 1) {
-    toolInputError(
-      INPUT_ERROR_CODE,
-      "Для inspect_workspace_image передайте ровно один источник: attachmentId, path или telegramMessageId",
-    );
-  }
-  const common = { scope: requiredEnum(input, "scope", SCOPES, INPUT_ERROR_CODE) };
-  if (attachmentId !== undefined) {
-    return {
-      ...common,
-      attachmentId: requiredUuid(input, "attachmentId", INPUT_ERROR_CODE, "attachmentId"),
-    };
-  }
-  if (hasPath) {
-    return {
-      ...common,
-      path: requiredString(input, "path", INPUT_ERROR_CODE, "photos/image.png", { maxLength: 512 }),
-    };
-  }
-  const messageId = requiredString(input, "telegramMessageId", INPUT_ERROR_CODE, "773");
-  if (!TELEGRAM_MESSAGE_ID_PATTERN.test(messageId)) {
-    toolInputError(
-      INPUT_ERROR_CODE,
-      'telegramMessageId должен быть строкой с числовым ID сообщения Telegram, например "773"',
-    );
-  }
-  return { ...common, telegramMessageId: messageId };
-}
 
 const TOOL_DESCRIPTION = [
   "Когда использовать: посмотреть изображение из workspace или Telegram, которого нет в текущем сообщении и в сообщении, на которое оно отвечает; их фото ты уже видишь в запросе.",
@@ -108,12 +34,13 @@ const TOOL_DESCRIPTION = [
 
 export default defineTool({
   description: TOOL_DESCRIPTION,
-  inputSchema: inspectWorkspaceImageSchema,
+  inputSchema: z.object(WORKSPACE_IMAGE_SOURCE_SCHEMA).passthrough(),
   async execute(input, ctx) {
-    const payload = requireImageInput(
+    const location = requireImageLocation(
       requireInputRecord(input, "inspect_workspace_image", INPUT_ERROR_CODE),
+      { errorCode: INPUT_ERROR_CODE, toolName: "inspect_workspace_image" },
     );
-    return await inspectWorkspaceImage(requireWorkspaceAuthorization(ctx), payload);
+    return await inspectWorkspaceImage(requireWorkspaceAuthorization(ctx), location);
   },
   // The model sees the image itself, not a description of it (3 December 2026).
   toModelOutput: workspaceImageModelOutput,

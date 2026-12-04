@@ -256,6 +256,17 @@ describe("authored skill contract", () => {
     expect(
       externalGroupMissingTools(steps(["send_workspace_image"]), new Set(["web_search"]), on),
     ).toEqual(["send_workspace_image"]);
+    // Search by a picture comes with the image and the search right together (part 3 review).
+    expect(
+      externalGroupMissingTools(
+        steps(["search_image"]),
+        new Set(["inspect_workspace_image", "web_search"]),
+        on,
+      ),
+    ).toEqual([]);
+    expect(externalGroupMissingTools(steps(["search_image"]), new Set(["web_search"]), on)).toEqual(
+      ["search_image"],
+    );
     expect(externalGroupMissingTools(steps(["manage_memory"]), new Set(["remember"]), on)).toEqual([
       "manage_memory",
     ]);

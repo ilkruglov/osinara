@@ -460,6 +460,23 @@ describe("external group tool surface", () => {
       expect(tool.description, toolName).not.toMatch(/personal|family/iu);
       expect(tool.description, toolName).toMatch(/group|групп/iu);
     }
+    // Review of part 3, 4 December 2026: search_image showed the trusted scopes and a personal
+    // example, and web_fetch sent the model to a web_search the group may not have.
+    const searchable = buildModeToolSurface({
+      capabilities: new Set(["inspect_workspace_image", "web_fetch", "web_search"]),
+      environment: "external",
+    });
+    const searchImage = searchable.search_image!;
+    const searchSchema = searchImage.inputSchema as z.ZodType;
+    expect(searchSchema.safeParse({ path: "image.png", scope: "group" }).success).toBe(true);
+    expect(searchSchema.safeParse({ path: "image.png", scope: "personal" }).success).toBe(false);
+    expect(searchImage.description).not.toMatch(/personal|family/iu);
+    const fetchOnly = buildModeToolSurface({
+      capabilities: new Set(["web_fetch"]),
+      environment: "external",
+    });
+    expect(fetchOnly.web_fetch!.description).not.toContain("web_search");
+
     const inspect = external.inspect_workspace_image!;
     expect(
       (inspect.inputSchema as z.ZodType).safeParse({

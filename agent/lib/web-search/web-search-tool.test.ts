@@ -1,13 +1,27 @@
-/** The same search executor is reachable in trusted chats and live-authorized external groups. */
+/**
+ * The same search and page-reading executors are reachable in trusted chats and live-authorized
+ * external groups; both go to DeepSeek's tool APIs (plan 2026-12-03, part 3).
+ */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ToolContext } from "eve/tools";
 import { AppError } from "../app-error.js";
+import type { ExternalGroupToolName } from "../tool-policy/group-tool-catalog.js";
 
 const policy = vi.hoisted(() => ({
   loadCurrentExternalGroupCapabilities: vi.fn(),
   authorizeCurrentExternalGroupCapability: vi.fn(),
 }));
 vi.mock("../tool-policy/external-group-live-policy.js", () => policy);
+const inspected = vi.hoisted(() => ({
+  inspectWorkspaceImage: vi.fn(async () => ({
+    image: { base64: "QUJD", mediaType: "image/jpeg" },
+    scope: "personal",
+  })),
+}));
+vi.mock("../workspaces/workspace-image-inspection.js", async (original) => ({
+  ...(await original<typeof import("../workspaces/workspace-image-inspection.js")>()),
+  inspectWorkspaceImage: inspected.inspectWorkspaceImage,
+}));
 import { buildModeToolSurface } from "../tool-policy/mode-tool-surface.js";
 import { buildMemoryReviewToolSurface } from "../memory-review/memory-review-tool-surface.js";
 
@@ -49,17 +63,35 @@ function context(environment: "private" | "family" | "external", attributes = {}
   } as unknown as ToolContext;
 }
 const searchResponse = {
-  type: "message",
-  content: [
-    { type: "server_tool_use", name: "web_search", id: "s1" },
-    {
-      type: "web_search_tool_result",
-      tool_use_id: "s1",
-      content: [{ type: "web_search_result", url: "https://eve.dev/docs", title: "Eve" }],
-    },
-  ],
+  results: [{ summary: "Документация Eve", title: "Eve", url: "https://eve.dev/docs" }],
 };
-const fetch = vi.fn(async () => Response.json(searchResponse));
+const imageSearchResponse = {
+  content: [
+    {
+      content: [
+        {
+          kind: "image_search",
+          title: "Мона Лиза",
+          type: "web_search_result",
+          url: "https://ru.wikipedia.org/wiki/Mona_Lisa",
+        },
+      ],
+      kind: "image_search",
+      tool_use_id: "s1",
+      type: "web_search_tool_result",
+    },
+    { text: "Это Мона Лиза.", type: "text" },
+  ],
+  type: "message",
+  usage: { server_tool_use: { tool_image_search: 1 } },
+};
+const fetch = vi.fn(async (url: unknown) =>
+  String(url).endsWith("/v1/tools/fetch")
+    ? Response.json({ content: "# Eve", title: "Eve" })
+    : String(url).endsWith("/anthropic/v1/messages")
+      ? Response.json(imageSearchResponse)
+      : Response.json(searchResponse),
+);
 beforeEach(() => {
   vi.clearAllMocks();
   policy.loadCurrentExternalGroupCapabilities.mockResolvedValue(new Set(["web_search"]));
@@ -135,6 +167,145 @@ describe("web_search execution surface", () => {
         context("private", { memoryReviewMode: "background" }),
       ),
     ).rejects.toThrow(/AGENT_WEB_SEARCH_FORBIDDEN/);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe("web_fetch execution surface", () => {
+  it.each(["private", "family", "external"] as const)(
+    "reads the page through the Fetch API in %s mode",
+    async (environment) => {
+      const surface =
+        environment === "external"
+          ? buildModeToolSurface({ environment, capabilities: new Set(["web_fetch"]) })
+          : buildModeToolSurface({ environment });
+
+      // A page of its own per mode: a page read in the last 10 minutes is not read again.
+      const url = `https://eve.dev/docs/${environment}`;
+      await expect(
+        surface.web_fetch!.execute({ url }, context(environment)),
+      ).resolves.toMatchObject({ content: "# Eve", title: "Eve", url });
+
+      expect(fetch).toHaveBeenCalledWith(
+        "https://api.deepseek.com/v1/tools/fetch",
+        expect.objectContaining({ body: JSON.stringify({ url }) }),
+      );
+      if (environment === "external")
+        expect(policy.authorizeCurrentExternalGroupCapability).toHaveBeenCalledWith(
+          { familyId: "family-1", groupId: "group-1" },
+          "web_fetch",
+        );
+    },
+  );
+
+  it.each(["revoked", "no-grant", "review"])(
+    "reads nothing without a live grant or in a silent review (%s)",
+    async (mode) => {
+      if (mode === "revoked") {
+        policy.authorizeCurrentExternalGroupCapability.mockRejectedValue(
+          new AppError("AGENT_GROUP_TOOL_FORBIDDEN", "Отозвано"),
+        );
+      }
+      const surface =
+        mode === "review"
+          ? buildMemoryReviewToolSurface()
+          : buildModeToolSurface({
+              environment: "external",
+              capabilities: new Set(mode === "no-grant" ? [] : ["web_fetch"]),
+            });
+
+      await expect(
+        surface.web_fetch!.execute({ url: "https://eve.dev/docs" }, context("external")),
+      ).rejects.toThrow();
+      expect(fetch).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps a trusted descriptor from reading during a later silent review", async () => {
+    const surface = buildModeToolSurface({ environment: "private" });
+
+    await expect(
+      surface.web_fetch!.execute(
+        { url: "https://eve.dev/docs" },
+        context("private", { memoryReviewMode: "background" }),
+      ),
+    ).rejects.toThrow(/AGENT_WEB_FETCH_FORBIDDEN/);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe("search_image execution surface", () => {
+  const input = { scope: "personal", telegramMessageId: "773" };
+
+  it.each(["private", "family"] as const)(
+    "searches by the picture in %s mode",
+    async (environment) => {
+      const surface = buildModeToolSurface({ environment });
+
+      await expect(surface.search_image!.execute(input, context(environment))).resolves.toEqual({
+        answer: "Это Мона Лиза.",
+        found: true,
+        sources: [
+          { site: null, title: "Мона Лиза", url: "https://ru.wikipedia.org/wiki/Mona_Lisa" },
+        ],
+      });
+      expect(fetch).toHaveBeenCalledWith(
+        "https://api.deepseek.com/anthropic/v1/messages",
+        expect.anything(),
+      );
+    },
+  );
+
+  it("is in an external group only with both the image and the search right, read again live", async () => {
+    const partial: ExternalGroupToolName[][] = [["inspect_workspace_image"], ["web_search"], []];
+    for (const rights of partial) {
+      const surface = buildModeToolSurface({
+        capabilities: new Set(rights),
+        environment: "external",
+      });
+      expect(surface.search_image).toBeUndefined();
+    }
+    const surface = buildModeToolSurface({
+      capabilities: new Set(["inspect_workspace_image", "web_search"]),
+      environment: "external",
+    });
+
+    await surface.search_image!.execute({ ...input, scope: "group" }, context("external"));
+    expect(policy.authorizeCurrentExternalGroupCapability).toHaveBeenCalledWith(
+      { familyId: "family-1", groupId: "group-1" },
+      "inspect_workspace_image",
+      { alsoRequired: ["web_search"] },
+    );
+
+    policy.authorizeCurrentExternalGroupCapability.mockRejectedValue(
+      new AppError("AGENT_GROUP_TOOL_FORBIDDEN", "Отозвано"),
+    );
+    fetch.mockClear();
+    await expect(
+      surface.search_image!.execute({ ...input, scope: "group" }, context("external")),
+    ).rejects.toThrow(/AGENT_GROUP_TOOL_FORBIDDEN/);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("is absent from scheduled runs and refuses a silent review", async () => {
+    expect(
+      buildModeToolSurface({ environment: "private", scheduledRun: true }).search_image,
+    ).toBeUndefined();
+    expect(
+      buildModeToolSurface({
+        capabilities: new Set(["inspect_workspace_image", "web_search"]),
+        environment: "external",
+        scheduledRun: true,
+      }).search_image,
+    ).toBeUndefined();
+    expect(buildMemoryReviewToolSurface().search_image).toBeUndefined();
+
+    await expect(
+      buildModeToolSurface({ environment: "private" }).search_image!.execute(
+        input,
+        context("private", { memoryReviewMode: "background" }),
+      ),
+    ).rejects.toThrow(/AGENT_IMAGE_SEARCH_FORBIDDEN/);
     expect(fetch).not.toHaveBeenCalled();
   });
 });

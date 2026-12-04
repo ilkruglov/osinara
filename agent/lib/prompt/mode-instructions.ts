@@ -18,6 +18,7 @@ import type { ExternalGroupToolName } from "../tool-policy/group-tool-catalog.js
 import type { TelegramReactionPolicy } from "../telegram-reaction-policy.js";
 import {
   IMAGE_INSPECTION_CONTRACT,
+  IMAGE_SEARCH_RULE,
   MEMORY_DEEPENING_PROTOCOL,
   MEMORY_USED_DIRECTIVE_RULE,
   MEMORY_EXACT_DUPLICATE_HANDLING,
@@ -63,12 +64,18 @@ import {
   trustedReminderRules,
   trustedWorkspaceRules,
 } from "./trusted-fragments.js";
+import {
+  externalImageSearchGranted,
+  trustedImageSearchAvailable,
+} from "../tool-policy/image-search-availability.js";
 
 export type ModeInstructionsInput =
   | {
       environment: "family";
       reactionPolicy?: TelegramReactionPolicy | null;
       scheduledRun?: boolean;
+      /** A `/whisper` turn: its surface keeps only reading tools. */
+      whisper?: boolean;
     }
   | {
       environment: "private";
@@ -161,6 +168,7 @@ function privateInstructions(
     scheduledRun ? null : reactionRules(reactionPolicy, "private"),
     scheduledRun ? null : TURN_INTERJECTION_RULES,
     scheduledRun ? null : trustedBehaviorPreferenceRules(),
+    trustedImageSearchAvailable({ scheduledRun, whisper: false }) ? IMAGE_SEARCH_RULE : null,
   ]);
 }
 
@@ -218,6 +226,7 @@ ${CURRENT_TIME_TOOL_RULES}`,
 function familyInstructions(
   scheduledRun: boolean,
   reactionPolicy: TelegramReactionPolicy | null,
+  whisper: boolean,
 ): string {
   return block([
     // The long-summary rule asks to offer going on: only a turn someone can answer.
@@ -232,6 +241,8 @@ function familyInstructions(
     scheduledRun ? null : reactionRules(reactionPolicy, "group"),
     scheduledRun ? null : TURN_INTERJECTION_RULES,
     scheduledRun ? null : trustedBehaviorPreferenceRules(),
+    // A whisper's read-only surface has no search_image.
+    trustedImageSearchAvailable({ scheduledRun, whisper }) ? IMAGE_SEARCH_RULE : null,
   ]);
 }
 
@@ -327,7 +338,7 @@ ${WORKSPACE_ARTIFACT_LOOKUP}`,
     capabilities.has("inspect_workspace_image")
       ? `## Изображения
 
-${IMAGE_INSPECTION_CONTRACT} Для фотографии из \`<telegram_attachment_refs>\` или reply ancestry передавай её \`attachmentId\`: bytes загружаются только в память, а просмотр сам по себе никогда не сохраняет файл.`
+${IMAGE_INSPECTION_CONTRACT} Для фотографии из \`<telegram_attachment_refs>\` или reply ancestry передавай её \`attachmentId\`: bytes загружаются только в память, а просмотр сам по себе никогда не сохраняет файл.${externalImageSearchGranted(capabilities, scheduledRun) ? ` ${IMAGE_SEARCH_RULE}` : ""}`
       : null,
     capabilities.has("read_documents")
       ? `## Документы
@@ -366,7 +377,9 @@ export function modeInstructions(input: ModeInstructionsInput): string {
   const reactionPolicy = input.reactionPolicy ?? null;
   const scheduledRun = input.scheduledRun ?? false;
   if (input.environment === "private") return privateInstructions(scheduledRun, reactionPolicy);
-  if (input.environment === "family") return familyInstructions(scheduledRun, reactionPolicy);
+  if (input.environment === "family") {
+    return familyInstructions(scheduledRun, reactionPolicy, input.whisper ?? false);
+  }
   return externalInstructions(
     input.capabilities,
     reactionPolicy,

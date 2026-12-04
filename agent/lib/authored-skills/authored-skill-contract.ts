@@ -21,6 +21,7 @@ import { AppError } from "../app-error.js";
 import { KNOWLEDGE_SKILL_NAMES } from "../group-skills/knowledge-skills.js";
 import { containsSecret } from "../secret-redaction.js";
 import { ALWAYS_AVAILABLE_SANDBOX_FILE_TOOL_NAMES } from "../tool-policy/group-tool-catalog.js";
+import { externalImageSearchGranted } from "../tool-policy/image-search-availability.js";
 
 export const AUTHORED_SKILL_LIMITS = Object.freeze({
   activeSkillsPerFamily: 40,
@@ -136,6 +137,7 @@ function externalGroupSurfaceToolNames(
     if (options.imageGenerationAvailable) names.add("send_workspace_image");
     else names.delete("generate_image");
   }
+  if (externalImageSearchGranted(allowed, false)) names.add("search_image");
   return names;
 }
 

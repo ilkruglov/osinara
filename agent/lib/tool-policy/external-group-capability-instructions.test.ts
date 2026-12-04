@@ -117,6 +117,25 @@ describe("externalGroupCapabilityInstructions", () => {
     expect(scheduled).not.toContain("auto-analyst");
   });
 
+  // Review of part 3, 4 December 2026: the block called itself the complete list and left
+  // search_image out, so the model was told not to call the tool the image rule asks for.
+  it("lists search_image with both the image and the search right, never in a scheduled run", () => {
+    const both = new Set(["inspect_workspace_image", "web_search"] as const);
+    const interactive = {
+      includeApplicationCore: false,
+      scheduledHistory: false,
+      scheduledRun: false,
+    };
+
+    expect(externalGroupCapabilityInstructions(both, interactive)).toContain("`search_image`");
+    expect(
+      externalGroupCapabilityInstructions(new Set(["web_search"] as const), interactive),
+    ).not.toContain("search_image");
+    expect(
+      externalGroupCapabilityInstructions(both, { ...interactive, scheduledRun: true }),
+    ).not.toContain("search_image");
+  });
+
   it("advertises granted authored skills with their descriptions, never in a scheduled run", () => {
     const authoredSkills = [{ description: "Сводка недели по чату", name: "weekly-digest" }];
     const granted = externalGroupCapabilityInstructions(new Set(["web_search"]), {

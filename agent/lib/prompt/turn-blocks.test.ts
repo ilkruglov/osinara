@@ -14,6 +14,7 @@ import type { ModelMessage } from "ai";
 import { describe, expect, it, vi } from "vitest";
 
 import type { ExternalGroupToolName } from "../tool-policy/group-tool-catalog.js";
+import { IMAGE_SEARCH_RULE } from "./common-fragments.js";
 import { createModeBlockResolver, createPreferenceBlockResolver } from "./turn-blocks.js";
 
 function auth(attributes: SessionAuthContext["attributes"]): SessionAuth {
@@ -247,6 +248,18 @@ describe("whisper mode block", () => {
 
     expect(markdown).toContain("# Шёпот");
     expect(markdown).not.toContain("<telegram-reaction>EMOJI</telegram-reaction>");
+  });
+
+  // Repeat review of part 3: a whisper's surface has no search_image, so its rule must not stand.
+  it("leaves the search_image rule out of a family whisper and keeps it in an ordinary turn", async () => {
+    const resolve = createModeBlockResolver({
+      loadCapabilities: vi.fn(),
+      loadReactionPolicy: vi.fn().mockResolvedValue({ allowsAll: true, emoji: [] }),
+    });
+    const ordinary = auth({ ...familyWhisperAuth.current!.attributes, telegramWhisper: "false" });
+
+    expect(await resolve(context(familyWhisperAuth))).not.toContain(IMAGE_SEARCH_RULE);
+    expect(await resolve(context(ordinary))).toContain(IMAGE_SEARCH_RULE);
   });
 
   it("describes only the reading capabilities of an external group", async () => {

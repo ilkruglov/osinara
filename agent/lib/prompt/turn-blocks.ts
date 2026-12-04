@@ -171,7 +171,10 @@ export function createModeBlockResolver(dependencies: {
         logBlockFailure("AGENT_TELEGRAM_REACTION_POLICY_LOOKUP_FAILED", error);
       }
     }
-    if (environment !== "external") {
+    if (environment === "family") {
+      return modeInstructions({ environment, reactionPolicy, scheduledRun, whisper });
+    }
+    if (environment === "private") {
       return modeInstructions({ environment, reactionPolicy, scheduledRun });
     }
 
