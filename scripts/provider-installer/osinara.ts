@@ -5,22 +5,31 @@
  * Constructs:
  * - Invokes the stable command router.
  * - Wires install to immutable release, live provider, root host, TLS, webhook, and bootstrap adapters.
- * - Wires root/Linux operational and model-configuration commands for an installed host.
+ * - Wires root/Linux operational, model-configuration and optional-feature commands for an
+ *   installed host.
  */
 import { randomBytes } from "node:crypto";
 import { resolve4 } from "node:dns/promises";
 
-import { applyModelConfiguration } from "../model-config/controller.ts";
+import {
+  applyHostSettings,
+  applyModelConfiguration,
+  readHostSettings,
+} from "../model-config/controller.ts";
 import { ModelConfigError } from "../model-config/errors.ts";
 import { CLI_COMMANDS, runCli } from "./cli.ts";
 import type { CliOperation } from "./cli.ts";
 import { runInteractiveConfigCommand } from "./config-command.ts";
 import { InstallerError } from "./errors.ts";
+import { validateFalKey } from "./feature-credentials.ts";
+import { runFeaturesCommand } from "./features-command.ts";
+import { requireCommandVersion } from "./command-version.ts";
 import { validateGroqVoiceCredential } from "./groq-validation.ts";
 import { createHostInstallationExecutor } from "./host-executor.ts";
+import { generateIntegrationTokenEncryptionKey } from "./host-features.ts";
 import { runInteractiveInstaller } from "./installer.ts";
 import { createPublicIpv4Sources, createTelegramGetMe } from "./network-adapters.ts";
-import { createOperationalCommands } from "./operational-commands.ts";
+import { createOperationalCommands, requireNoArguments } from "./operational-commands.ts";
 import { createProductionHostOperations } from "./production-host-operations.ts";
 import { createInstalledModelConfigDependencies } from "./production-model-config.ts";
 import { createProductionOperationalCommands } from "./production-operational-commands.ts";
@@ -28,13 +37,18 @@ import { createProviderAdapters } from "./provider-adapters.ts";
 import { createReleaseAssetsResolver } from "./release-assets.ts";
 import { createTerminalPrompts } from "./terminal-prompts.ts";
 import { isAppError } from "../../agent/lib/app-error.js";
+import type { FalImageModelId } from "../../agent/lib/image-generation/fal-image-models.js";
 import { telegramWebhookIpAddress } from "../../agent/lib/telegram-webhook/webhook-target.js";
 
 const PROVIDER_CATALOG_TIMEOUT_MS = 10_000;
 const PROVIDER_SMOKE_TIMEOUT_MS = 30_000;
 const RELEASE_DOWNLOAD_TIMEOUT_MS = 120_000;
+const FAL_KEY_CHECK_TIMEOUT_MS = 15_000;
 declare const OSINARA_INSTALL_ARCHIVE_SHA256: string;
 declare const OSINARA_INSTALL_RELEASE_VERSION: string;
+
+const checkFalKey = (key: string, model: FalImageModelId): Promise<void> =>
+  validateFalKey({ fetch: globalThis.fetch, key, model, timeoutMs: FAL_KEY_CHECK_TIMEOUT_MS });
 
 const install: CliOperation = async (args) => {
   if (args.length !== 0) {
@@ -65,6 +79,7 @@ const install: CliOperation = async (args) => {
   try {
     return await runInteractiveInstaller({
       executeInstallation,
+      generateEncryptionKey: generateIntegrationTokenEncryptionKey,
       generateSecret: () => randomBytes(32).toString("base64url"),
       getTelegramMe: createTelegramGetMe(),
       listModels: providerAdapters.listModels,
@@ -86,6 +101,7 @@ const install: CliOperation = async (args) => {
           timeoutMs: PROVIDER_CATALOG_TIMEOUT_MS,
         }),
       validateModel: providerAdapters.validateModel,
+      validateFalKey: checkFalKey,
     });
   } finally {
     prompts.close();
@@ -132,11 +148,39 @@ const config: CliOperation = async (args) => {
   }
 };
 
-const operationalCommands = createOperationalCommands(createProductionOperationalCommands());
+const features: CliOperation = async (args) => {
+  requireNoArguments("features", args);
+  const prompts = createTerminalPrompts();
+  const dependencies = createInstalledModelConfigDependencies();
+  try {
+    return await runFeaturesCommand({
+      apply: (change) => applyHostSettings(dependencies, change),
+      prompts,
+      readActive: () => readHostSettings(dependencies),
+      validateFalKey: checkFalKey,
+    });
+  } finally {
+    prompts.close();
+  }
+};
+
+const operationalCommands = createOperationalCommands(
+  // Read when doctor runs: the build defines the constant, a run from source has none.
+  createProductionOperationalCommands({
+    // `typeof` of an undeclared constant is "undefined": a run from source has no build defines.
+    commandVersion: () =>
+      requireCommandVersion(
+        typeof OSINARA_INSTALL_RELEASE_VERSION === "string"
+          ? OSINARA_INSTALL_RELEASE_VERSION
+          : undefined,
+      ),
+  }),
+);
 const operations = Object.fromEntries(
   CLI_COMMANDS.map((command) => {
     if (command === "install") return [command, install];
     if (command === "config") return [command, config];
+    if (command === "features") return [command, features];
     return [command, operationalCommands[command]];
   }),
 );

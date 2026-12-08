@@ -127,6 +127,8 @@ export function createProviderAdapters(dependencies: ProviderAdapterDependencies
           apiKey,
           config,
           fetch: dependencies.fetch,
+          // The terminal carries the dialog and the result; a passing check needs no diagnostics.
+          log: () => {},
           timeoutMs: dependencies.smokeTimeoutMs,
         });
       },

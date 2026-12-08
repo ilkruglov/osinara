@@ -31,6 +31,8 @@ export interface ModelProviderSmokeOptions {
   readonly apiKey: string;
   readonly config: ModelProviderConfig;
   readonly fetch: FetchFunction;
+  /** Where the transport's request and usage lines go; the installer keeps them off its terminal. */
+  readonly log?: (line: string) => void;
   readonly timeoutMs: number;
 }
 
@@ -54,6 +56,7 @@ export async function validateModelProviderSmoke(
   const model = createConfiguredLanguageModel({
     apiKey: options.apiKey,
     fetch: options.fetch,
+    ...(options.log === undefined ? {} : { log: options.log }),
     maxOutputTokens: primary.maxOutputTokens,
     modelId: primary.id,
     transport: options.config.agent.transport,

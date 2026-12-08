@@ -35,16 +35,20 @@ describe("createOperationalCommands", () => {
     await expect(commands.status([])).resolves.toMatchObject({ healthy: true, version: "0.15.3" });
   });
 
-  it("requires an explicit bounded line count for logs", async () => {
+  it("shows 100 lines of logs without a count and refuses a count outside 1 to 200", async () => {
     const ops = operations();
     const commands = createOperationalCommands(ops);
 
-    await expect(commands.logs([])).rejects.toMatchObject({ code: "OSINARA_CLI_ARGUMENT_INVALID" });
+    await commands.logs([]);
+    expect(ops.logs).toHaveBeenLastCalledWith(100);
     await expect(commands.logs(["201"])).rejects.toMatchObject({
       code: "OSINARA_CLI_ARGUMENT_INVALID",
     });
-    await commands.logs(["100"]);
-    expect(ops.logs).toHaveBeenCalledWith(100);
+    await expect(commands.logs(["10", "20"])).rejects.toMatchObject({
+      code: "OSINARA_CLI_ARGUMENT_INVALID",
+    });
+    await commands.logs(["25"]);
+    expect(ops.logs).toHaveBeenLastCalledWith(25);
   });
 
   it("rejects unexpected arguments before an operational side effect", async () => {

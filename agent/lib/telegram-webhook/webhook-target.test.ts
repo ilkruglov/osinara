@@ -5,7 +5,7 @@
  * - `expectedTelegramWebhookUrl`: `PUBLIC_BASE_URL` as an https origin, with or without a trailing slash;
  *   anything else is unknown.
  * - `sameTelegramWebhookUrl`: equal up to host case, default port and a trailing slash; another host,
- *   scheme, path or a query is different.
+ *   scheme, path or a query (even an empty `?` or `#`) is different.
  * - `telegramWebhookIpAddress`: absent or empty is no setting; IPv4 and IPv6 pass; anything else is refused.
  */
 import { describe, expect, it } from "vitest";
@@ -31,6 +31,8 @@ describe("expectedTelegramWebhookUrl", () => {
       "http://bot.example.com",
       "https://bot.example.com/base",
       "https://bot.example.com/?x=1",
+      "https://bot.example.com/?",
+      "https://bot.example.com/#",
       "https://user:pass@bot.example.com",
     ]) {
       expect(expectedTelegramWebhookUrl(value)).toBeNull();
@@ -46,6 +48,8 @@ describe("sameTelegramWebhookUrl", () => {
     expect(sameTelegramWebhookUrl("http://bot.example.com/eve/v1/telegram", own)).toBe(false);
     expect(sameTelegramWebhookUrl("https://bot.example.com:8443/eve/v1/telegram", own)).toBe(false);
     expect(sameTelegramWebhookUrl("https://bot.example.com/eve/v1/telegram?x=1", own)).toBe(false);
+    expect(sameTelegramWebhookUrl("https://bot.example.com/eve/v1/telegram?", own)).toBe(false);
+    expect(sameTelegramWebhookUrl("https://bot.example.com/eve/v1/telegram#", own)).toBe(false);
     expect(sameTelegramWebhookUrl("not a url", own)).toBe(false);
   });
 });

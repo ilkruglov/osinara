@@ -153,7 +153,7 @@ describe("fetchProviderCatalog", () => {
         displayName: "DeepSeek V4 Flash",
         id: "deepseek-v4-flash",
         maxOutputTokens: 128_000,
-        protocol: "openai-chat-completions",
+        protocol: "deepseek-responses",
         reasoningOptions: [
           { type: "none" },
           { effort: "low", type: "effort" },

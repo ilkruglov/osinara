@@ -96,10 +96,10 @@ describe("recoverPreMigrationInstallationAttempt", () => {
     expect(fs.rm).not.toHaveBeenCalled();
   });
 
-  it("preserves an attempt whose root ownership metadata is not exact", async () => {
+  it.each([0o40755, 0o42750])("preserves an attempt whose base has mode %o", async (baseMode) => {
     const fs = filesystem(false);
     vi.mocked(fs.lstat).mockImplementation(async (path: string) => {
-      if (path === BASE_DIR) return metadata("directory", 0o40755);
+      if (path === BASE_DIR) return metadata("directory", baseMode);
       if (path === ATTEMPT_DIR) return metadata("directory", 0o40700);
       throw missing(path);
     });

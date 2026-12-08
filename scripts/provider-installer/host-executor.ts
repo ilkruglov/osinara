@@ -15,7 +15,11 @@
 import { createHash } from "node:crypto";
 
 import { buildModelProviderConfig } from "../../agent/lib/provider-catalog/model-provider-config-builder.js";
-import type { InstallationExecutionInput, InstallationExecutionResult } from "./contracts.js";
+import type {
+  InstallationExecutionInput,
+  InstallationExecutionResult,
+  OwnerBootstrapCode,
+} from "./contracts.js";
 import { InstallerError } from "./errors.js";
 
 export interface HostInstallationStageInput {
@@ -37,10 +41,12 @@ export interface HostInstallationOperations {
     secretToken: string;
     token: string;
   }) => Promise<void>;
-  readonly createOwnerBootstrap: () => Promise<InstallationExecutionResult>;
+  readonly createOwnerBootstrap: () => Promise<OwnerBootstrapCode>;
   readonly markMigrationStarted: () => Promise<void>;
   readonly preflight: () => Promise<void>;
   readonly pullImages: () => Promise<void>;
+  /** Moves the command under `/opt/osinara/bin` so that updates can replace it. */
+  readonly relocateCommand: () => Promise<void>;
   readonly rollbackPreparedState: () => Promise<void>;
   readonly stage: (input: HostInstallationStageInput) => Promise<void>;
   readonly startApplication: () => Promise<void>;
@@ -95,6 +101,16 @@ function buildEnvironment(input: InstallationExecutionInput): Buffer {
     ],
   ];
   if (input.groqApiKey !== null) values.push(["GROQ_API_KEY", input.groqApiKey]);
+  values.push(["INTEGRATION_TOKEN_ENCRYPTION_KEY", input.integrationTokenEncryptionKey]);
+  const { browserless, google, images } = input.features;
+  if (images) values.push(["FAL_KEY", images.key], ["FAL_IMAGE_MODEL", images.model]);
+  if (google) {
+    values.push(
+      ["GOOGLE_OAUTH_CLIENT_ID", google.clientId],
+      ["GOOGLE_OAUTH_CLIENT_SECRET", google.clientSecret],
+    );
+  }
+  if (browserless) values.push(["BROWSERLESS_API_KEY", browserless]);
   // The agent re-registers the update list with the same fixed IP (`webhook-subscription.ts`).
   if (input.telegramWebhookIpAddress)
     values.push(["TELEGRAM_WEBHOOK_IP_ADDRESS", input.telegramWebhookIpAddress]);
@@ -161,13 +177,14 @@ export function createHostInstallationExecutor(
         );
       }
 
+      let bootstrap: OwnerBootstrapCode;
       try {
         // Marker durability is part of the irreversible boundary and must immediately precede Compose.
         await operations.markMigrationStarted();
         await operations.startApplication();
         await operations.startTls();
         await operations.waitForPublicHttps(input.hostname);
-        const bootstrap = await operations.createOwnerBootstrap();
+        bootstrap = await operations.createOwnerBootstrap();
         await operations.configureWebhook({
           hostname: input.hostname,
           ipAddress: input.telegramWebhookIpAddress ?? null,
@@ -176,7 +193,6 @@ export function createHostInstallationExecutor(
         });
         await operations.commit();
         completed = true;
-        return bootstrap;
       } catch (error) {
         throw new InstallerError(
           "OSINARA_INSTALL_STATE_AMBIGUOUS",
@@ -184,6 +200,15 @@ export function createHostInstallationExecutor(
           { cause: error },
         );
       }
+      let commandUpdatesItself = true;
+      try {
+        await operations.relocateCommand();
+      } catch {
+        // The install is complete: the command keeps working where install.sh put it; it only does
+        // not update itself, and the installer's answer says so.
+        commandUpdatesItself = false;
+      }
+      return { ...bootstrap, commandUpdatesItself };
     } catch (error) {
       primaryError = error;
       throw error;

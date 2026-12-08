@@ -5,6 +5,8 @@
  * - `validateModelProviderSmoke`: performs an exact two-step tool-call handshake.
  * - Injected fetch observes retry-free, bounded requests through the real transport factory.
  * - DeepSeek without thinking forces the tool choice; with thinking it relies on automatic choice.
+ * - The installer's native Responses config forces the tool choice at any effort (probe P8, 6 December
+ *   2026) and writes the transport's request and usage lines only to the given log.
  * - The same handshake runs over the DeepSeek Anthropic-compatible endpoint.
  * - Unexpected calls, final text, or step counts fail with stable application errors.
  */
@@ -24,11 +26,58 @@ const model: ProviderCatalogModel = {
   displayName: "DeepSeek V4 Flash",
   id: "deepseek-v4-flash",
   maxOutputTokens: 8_000,
-  protocol: "openai-chat-completions",
+  protocol: "deepseek-responses",
   reasoningOptions: [{ type: "none" }],
   supportsImageInput: false,
   supportsTools: true,
 };
+
+type ChatReasoning =
+  { format: "deepseek"; type: "none" } | { effort: "high"; format: "deepseek"; type: "effort" };
+
+/** Chat Completions in DeepSeek's format: still accepted by the schema, no longer built by the installer. */
+function chatCompletionsConfig(
+  reasoning: ChatReasoning = { format: "deepseek", type: "none" },
+  modelId = model.id,
+): ModelProviderConfig {
+  return parseModelProviderConfig({
+    agent: {
+      models: {
+        primary: { contextWindowTokens: 64_000, id: modelId, maxOutputTokens: 8_000 },
+        vision: { supportsImageInput: false },
+      },
+      transport: {
+        baseUrl: "https://api.deepseek.com",
+        protocol: "openai-chat-completions",
+        providerName: "deepseek",
+        reasoning,
+      },
+    },
+    provider: "deepseek",
+    schemaVersion: 4,
+    voice: { enabled: false },
+  });
+}
+
+function responsesBody(output: unknown[]): Response {
+  return new Response(
+    JSON.stringify({
+      id: "resp_smoke",
+      model: model.id,
+      object: "response",
+      output,
+      status: "completed",
+      usage: {
+        input_tokens: 10,
+        input_tokens_details: { cached_tokens: 0 },
+        output_tokens: 2,
+        output_tokens_details: { reasoning_tokens: 0 },
+        total_tokens: 12,
+      },
+    }),
+    { headers: { "content-type": "application/json" }, status: 200 },
+  );
+}
 
 function completion(message: Record<string, unknown>, finishReason: string): Response {
   return new Response(
@@ -104,7 +153,7 @@ describe("validateModelProviderSmoke", () => {
       if (!response) throw new Error("Unexpected smoke request");
       return response;
     });
-    const config = buildModelProviderConfig("deepseek", model, { type: "none" }, false);
+    const config = chatCompletionsConfig();
 
     await expect(
       validateModelProviderSmoke({
@@ -122,6 +171,84 @@ describe("validateModelProviderSmoke", () => {
     expect(requests[1]?.body).toMatchObject({ tool_choice: "none" });
     expect(requests.every(({ signal }) => signal instanceof AbortSignal)).toBe(true);
     expect(requests.every(({ signal }) => signal?.aborted === false)).toBe(true);
+  });
+
+  it("forces the tool call over the installer's Responses config and logs only to the given sink", async () => {
+    const requests: Array<{ body: Record<string, unknown>; url: string }> = [];
+    const responses = [
+      responsesBody([
+        {
+          arguments: JSON.stringify({ value: "OSINARA_MODEL_PROVIDER_SMOKE_READY" }),
+          call_id: "call_smoke",
+          id: "fc_smoke",
+          name: "confirm_model_provider",
+          status: "completed",
+          type: "function_call",
+        },
+      ]),
+      responsesBody([
+        {
+          content: [
+            { annotations: [], text: "OSINARA_MODEL_PROVIDER_SMOKE_OK", type: "output_text" },
+          ],
+          id: "msg_smoke",
+          role: "assistant",
+          status: "completed",
+          type: "message",
+        },
+      ]),
+    ];
+    const fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      requests.push({
+        body: JSON.parse(String(init?.body)) as Record<string, unknown>,
+        url: String(input),
+      });
+      const response = responses.shift();
+      if (!response) throw new Error("Unexpected smoke request");
+      return response;
+    });
+    const consoleLog = vi.spyOn(console, "log").mockImplementation(() => {});
+    const consoleInfo = vi.spyOn(console, "info").mockImplementation(() => {});
+    const logged: string[] = [];
+    const config = buildModelProviderConfig(
+      "deepseek",
+      { ...model, reasoningOptions: [{ type: "none" }, { effort: "high", type: "effort" }] },
+      { effort: "high", type: "effort" },
+      false,
+    );
+
+    try {
+      await expect(
+        validateModelProviderSmoke({
+          apiKey: "provider-secret",
+          config,
+          fetch,
+          log: (line) => logged.push(line),
+          timeoutMs: 2_000,
+        }),
+      ).resolves.toBeUndefined();
+      expect(consoleLog).not.toHaveBeenCalled();
+      expect(consoleInfo).not.toHaveBeenCalled();
+    } finally {
+      consoleLog.mockRestore();
+      consoleInfo.mockRestore();
+    }
+
+    expect(requests.map(({ url }) => url)).toEqual([
+      "https://api.deepseek.com/responses",
+      "https://api.deepseek.com/responses",
+    ]);
+    expect(requests[0]?.body).toMatchObject({
+      reasoning: { effort: "high" },
+      tool_choice: { name: "confirm_model_provider", type: "function" },
+    });
+    expect(requests[1]?.body).toMatchObject({ tool_choice: "none" });
+    expect(logged.map((line) => (JSON.parse(line) as { code: string }).code)).toEqual([
+      "AGENT_MODEL_REQUEST",
+      "AGENT_MODEL_USAGE",
+      "AGENT_MODEL_REQUEST",
+      "AGENT_MODEL_USAGE",
+    ]);
   });
 
   it("runs the same handshake through the DeepSeek Anthropic-compatible endpoint", async () => {
@@ -148,7 +275,7 @@ describe("validateModelProviderSmoke", () => {
         "end_turn",
       ),
     ];
-    const chat = buildModelProviderConfig("deepseek", model, { type: "none" }, false);
+    const chat = chatCompletionsConfig();
     const config = {
       ...chat,
       agent: {
@@ -215,18 +342,9 @@ describe("validateModelProviderSmoke", () => {
         "stop",
       ),
     ];
-    const deepSeekModel: ProviderCatalogModel = {
-      ...model,
-      displayName: "DeepSeek V4 Flash Vision Exp",
-      id: "deepseek-v4-flash-vision-exp",
-      reasoningOptions: [{ type: "none" }, { effort: "high", type: "effort" }],
-      supportsImageInput: true,
-    };
-    const config = buildModelProviderConfig(
-      "deepseek",
-      deepSeekModel,
-      { effort: "high", type: "effort" },
-      false,
+    const config = chatCompletionsConfig(
+      { effort: "high", format: "deepseek", type: "effort" },
+      "deepseek-v4-flash-vision-exp",
     );
 
     await expect(
@@ -293,7 +411,7 @@ describe("validateModelProviderSmoke", () => {
       ),
       completion({ content: "Almost ready", role: "assistant" }, "stop"),
     ];
-    const config = buildModelProviderConfig("deepseek", model, { type: "none" }, false);
+    const config = chatCompletionsConfig();
 
     await expect(
       validateModelProviderSmoke({
@@ -306,7 +424,7 @@ describe("validateModelProviderSmoke", () => {
   });
 
   it.each([0, 30_001, 1.5])("rejects an unbounded timeout value %s", async (timeoutMs) => {
-    const config = buildModelProviderConfig("deepseek", model, { type: "none" }, false);
+    const config = chatCompletionsConfig();
 
     await expect(
       validateModelProviderSmoke({

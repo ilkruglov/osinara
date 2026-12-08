@@ -44,7 +44,8 @@ interface ProviderEndpoint {
 const PROVIDER_ENDPOINTS = {
   deepseek: {
     authentication: "required",
-    protocol: "openai-chat-completions",
+    // The installer writes the native Responses API (plan 2026-12-06-installer-and-commands).
+    protocol: "deepseek-responses",
     url: "https://api.deepseek.com/models",
   },
 } as const satisfies Record<ProviderId, ProviderEndpoint>;

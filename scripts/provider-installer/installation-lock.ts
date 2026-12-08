@@ -51,7 +51,8 @@ async function openTrustedLock(path: string, security: InstallationLockSecurity)
     metadata.isSymbolicLink() ||
     metadata.uid !== security.uid ||
     metadata.gid !== security.gid ||
-    (metadata.mode & 0o777) !== LOCK_MODE ||
+    // 0o7777 keeps setuid, setgid and sticky: 04600 is not 0600.
+    (metadata.mode & 0o7777) !== LOCK_MODE ||
     (await realpath(path)) !== path
   ) {
     throw new InstallerError(

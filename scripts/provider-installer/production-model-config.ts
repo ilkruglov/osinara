@@ -2,7 +2,7 @@
  * Installation-Compose wiring for the atomic model configuration controller.
  *
  * Exports:
- * - `createInstalledModelConfigDependencies`: preflight, restart, and health operations.
+ * - `createInstalledModelConfigDependencies`: preflight, restart of the named services, and health.
  */
 import { createProductionModelConfigDependencies } from "../model-config/production.js";
 import type { ModelConfigCandidatePaths } from "../model-config/contracts.js";
@@ -50,7 +50,7 @@ export function createInstalledModelConfigDependencies() {
         ".runtime/scripts/validate-model-provider-config.js",
       ]);
     },
-    restart: async () => {
+    restart: async (services) => {
       await compose(`${BASE_DIR}/.env`, [
         "up",
         "--detach",
@@ -59,7 +59,7 @@ export function createInstalledModelConfigDependencies() {
         "--wait",
         "--wait-timeout",
         "360",
-        "agent",
+        ...services,
       ]);
     },
   });

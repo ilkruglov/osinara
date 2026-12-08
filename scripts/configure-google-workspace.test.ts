@@ -6,8 +6,10 @@
  * - Environment updates preserve unrelated values and existing encryption keys.
  * - First-time setup generates and validates a new 32-byte encryption key.
  * - A second environment receives the OAuth client but never reuses the encryption key.
+ * - Callbacks and the public address refuse even an empty `?` or `#`; files with a setuid, setgid
+ *   or sticky bit are not 0600.
  */
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 
@@ -15,6 +17,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   buildGoogleWorkspaceEnvironment,
+  configureGoogleWorkspaceEnvironment,
   parseGoogleOAuthClient,
   readGoogleWorkspaceCredentials,
   syncGoogleWorkspaceEnvironment,
@@ -35,6 +38,57 @@ function clientJson(redirectUris = [localCallback, productionCallback]) {
 }
 
 describe("Google Workspace configuration importer", () => {
+  it.each(["?", "#"])("refuses a callback or public address ending in an empty %s", (mark) => {
+    expect(() => parseGoogleOAuthClient(clientJson(), [`${localCallback}${mark}`])).toThrowError(
+      /AGENT_GOOGLE_SETUP_REDIRECT_INVALID/,
+    );
+    expect(() =>
+      buildGoogleWorkspaceEnvironment("", {
+        clientId: "client-id.apps.googleusercontent.com",
+        clientSecret: "client-secret",
+        publicBaseUrl: `https://target.example/${mark}`,
+      }),
+    ).toThrowError(/AGENT_GOOGLE_SETUP_PUBLIC_URL_INVALID/);
+  });
+
+  it.each(["client", "source", "target"] as const)(
+    "refuses a %s file with a setuid bit",
+    async (marked) => {
+      const directory = await mkdtemp(resolve(tmpdir(), "osinara-google-setup-"));
+      const paths = {
+        client: resolve(directory, "client.json"),
+        source: resolve(directory, "source.env"),
+        target: resolve(directory, "target.env"),
+      };
+      try {
+        await writeFile(paths.client, clientJson(), { mode: 0o600 });
+        await writeFile(paths.source, "", { mode: 0o600 });
+        await writeFile(paths.target, "", { mode: 0o600 });
+        await chmod(paths[marked], 0o4600);
+        const failure = (error: unknown) => String(error);
+        const configured = await configureGoogleWorkspaceEnvironment({
+          clientJsonPath: paths.client,
+          deleteClientJson: false,
+          envFilePath: paths.target,
+          publicBaseUrl: "https://target.example",
+          requiredRedirectUris: [localCallback],
+        }).then(() => "done", failure);
+        const synced = await syncGoogleWorkspaceEnvironment({
+          envFilePath: paths.target,
+          publicBaseUrl: "https://target.example",
+          sourceEnvFilePath: paths.source,
+        }).then(() => "done", failure);
+
+        // Each operation checks its own two files; the marked one must stop the operation using it.
+        const refused = /AGENT_GOOGLE_SETUP_FILE_MODE_INVALID/u;
+        if (marked !== "source") expect(configured).toMatch(refused);
+        if (marked !== "client") expect(synced).toMatch(refused);
+      } finally {
+        await rm(directory, { recursive: true, force: true });
+      }
+    },
+  );
+
   it("accepts only a web client containing all required callbacks", () => {
     expect(parseGoogleOAuthClient(clientJson(), [localCallback, productionCallback])).toEqual({
       clientId: "client-id.apps.googleusercontent.com",

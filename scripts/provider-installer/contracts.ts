@@ -3,11 +3,15 @@
  *
  * Exports:
  * - Address, provider, normalized model, prompt, Telegram, release asset, and dependency types.
+ * - Optional features chosen at install (images, Google, Browserless) and the Google encryption key.
  * - Executor input/output contracts separating setup validation from host mutation.
  */
+import type { FalImageModelId } from "../../agent/lib/image-generation/fal-image-models.js";
+import type { HostFeatureChange } from "./host-features.ts";
+
 export type AddressMode = "sslip-io" | "custom-domain";
 export type ModelProvider = "deepseek";
-export type ModelProtocol = "anthropic-messages" | "openai-chat-completions";
+export type ModelProtocol = "anthropic-messages" | "deepseek-responses" | "openai-chat-completions";
 export type ReasoningEffort = "max" | "xhigh" | "high" | "medium" | "low" | "minimal";
 export type ReasoningSelection =
   | { readonly type: "none" }
@@ -93,8 +97,12 @@ export interface InternalSecrets {
 
 export interface InstallationExecutionInput {
   assets: ReleaseAssets;
+  /** Images, Google and Browserless as the owner answered; widgets and cards keep their defaults. */
+  features: Pick<HostFeatureChange, "browserless" | "google" | "images">;
   groqApiKey: string | null;
   hostname: string;
+  /** 32 random bytes in canonical base64; written always, so Google can be switched on later. */
+  integrationTokenEncryptionKey: string;
   internalSecrets: InternalSecrets;
   modelApiKey: string;
   model: NormalizedModel;
@@ -108,13 +116,19 @@ export interface InstallationExecutionInput {
   telegramWebhookIpAddress?: string | null;
 }
 
-export interface InstallationExecutionResult {
+export interface OwnerBootstrapCode {
   bootstrapCode: string;
   bootstrapExpiresAt: string;
 }
 
+export interface InstallationExecutionResult extends OwnerBootstrapCode {
+  /** False when the command could not move under /opt/osinara/bin: it works but never updates. */
+  commandUpdatesItself: boolean;
+}
+
 export interface InstallerDependencies {
   executeInstallation: (input: InstallationExecutionInput) => Promise<InstallationExecutionResult>;
+  generateEncryptionKey: () => string;
   generateSecret: (purpose: string) => string;
   getTelegramMe: GetTelegramMe;
   listModels: ListModels;
@@ -124,6 +138,7 @@ export interface InstallerDependencies {
   resolveIpv4: ResolveIpv4;
   resolveReleaseAssets: () => Promise<ReleaseAssets | null>;
   validateModel: ValidateModel;
+  validateFalKey: (key: string, model: FalImageModelId) => Promise<void>;
   validateGroq: ValidateGroq;
   /** Validated `TELEGRAM_WEBHOOK_IP_ADDRESS` of the installer's environment; absent or null fixes no IP. */
   telegramWebhookIpAddress?: string | null;
@@ -138,10 +153,12 @@ export interface OwnerBootstrapOutput {
 export interface InstallerResult {
   address: string;
   botUsername: string;
+  commandUpdatesItself: boolean;
   model: NormalizedModel;
   ownerBootstrap: OwnerBootstrapOutput;
   provider: ModelProvider;
   reasoning: ReasoningSelection | null;
   reasoningSelection: ReasoningSelectionMarker;
   releaseVersion: string;
+  warning?: string;
 }

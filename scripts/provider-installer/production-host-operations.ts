@@ -22,6 +22,7 @@ import {
 import { readInstallationBundle, validateInstallationBundle } from "./installation-bundle.js";
 import { recoverPreMigrationInstallationAttempt } from "./installation-attempt.js";
 import { acquireInstallationLock } from "./installation-lock.js";
+import { relocateCommand } from "./command-layout.ts";
 import { InstallerError } from "./errors.js";
 import { runHostCommand } from "./process-runner.js";
 import { configureTelegramWebhook } from "./telegram-webhook.js";
@@ -227,6 +228,9 @@ export function createProductionHostOperations(): HostInstallationOperations {
         },
       });
       await rm(ATTEMPT_DIR, { force: true, recursive: true });
+    },
+    relocateCommand: async () => {
+      await relocateCommand();
     },
     configureWebhook: async (input) => {
       await configureTelegramWebhook({ ...input, fetch: globalThis.fetch, timeoutMs: 30_000 });

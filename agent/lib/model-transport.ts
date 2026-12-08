@@ -45,6 +45,11 @@ import {
 export interface ConfiguredLanguageModelOptions {
   readonly apiKey: string;
   readonly fetch?: FetchFunction;
+  /**
+   * Where the request and usage lines go; the agent's stdout by default. The installer's model check
+   * passes its own sink: its terminal output is the dialog and the result, not diagnostics.
+   */
+  readonly log?: (line: string) => void;
   readonly maxOutputTokens: number;
   readonly modelId: string;
   readonly transport: AgentModelTransport;
@@ -131,7 +136,7 @@ function normalizeDeepSeekResponsesTransportRequest(
       const tools = Array.isArray(body.tools)
         ? body.tools.map((tool) => (typeof tool.name === "string" ? tool.name : String(tool.type)))
         : [];
-      console.log(
+      (options.log ?? console.log)(
         JSON.stringify({
           code: "AGENT_MODEL_REQUEST",
           effort: options.transport.reasoning.effort,
@@ -225,7 +230,11 @@ function createCredentialGuardedFetch(options: ConfiguredLanguageModelOptions): 
       return response;
     }
     // Provider-reported usage, including cache hits, is the baseline for prompt-cost work.
-    return observeModelUsage(response, { modelId: options.modelId, url: modelRequestUrl(input) });
+    return observeModelUsage(
+      response,
+      { modelId: options.modelId, url: modelRequestUrl(input) },
+      options.log,
+    );
   };
 }
 

@@ -2,7 +2,8 @@
  * Durable model configuration transaction journal.
  *
  * Exports:
- * - `ModelConfigTransactionJournal`: exact previous/candidate bytes and durable activation phase.
+ * - `ModelConfigTransactionJournal`: exact previous/candidate bytes, durable activation phase, and
+ *   the services the change recreates (version 2; a version 1 journal is an agent-only change).
  * - `createTransactionJournal`: creates a versioned journal from trusted in-memory bytes.
  * - `parseTransactionJournal`: strictly validates and decodes persisted journal bytes.
  * - `serializeTransactionJournal`: emits deterministic bytes for durable persistence.
@@ -10,10 +11,14 @@
  */
 import { createHash } from "node:crypto";
 
+import type { HostService } from "./contracts.js";
 import { modelConfigError } from "./errors.js";
 import { isRecord } from "../../agent/lib/json-value.js";
 
-const JOURNAL_SCHEMA_VERSION = 1;
+const JOURNAL_SCHEMA_VERSION = 2;
+/** Written by binaries before 6 December 2026: the model config with the agent restart only. */
+const AGENT_ONLY_JOURNAL_SCHEMA_VERSION = 1;
+const HOST_SERVICES: readonly HostService[] = ["agent", "sandbox-egress-proxy", "sandbox-runner"];
 const SHA256_PATTERN = /^[a-f0-9]{64}$/u;
 const BASE64_PATTERN = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u;
 
@@ -35,6 +40,7 @@ export interface ModelConfigTransactionJournal {
   readonly phase: ModelConfigTransactionPhase;
   readonly previousConfig: Buffer;
   readonly previousEnv: Buffer;
+  readonly services: readonly HostService[];
 }
 
 function invalidJournal(): never {
@@ -84,6 +90,7 @@ export function createTransactionJournal(
   previousEnv: Buffer,
   candidateConfig: Buffer,
   candidateEnv: Buffer,
+  services: readonly HostService[],
 ): ModelConfigTransactionJournal {
   return {
     candidateConfig: Buffer.from(candidateConfig),
@@ -91,7 +98,20 @@ export function createTransactionJournal(
     phase: "prepared",
     previousConfig: Buffer.from(previousConfig),
     previousEnv: Buffer.from(previousEnv),
+    services: [...services],
   };
+}
+
+function decodeServices(value: unknown): readonly HostService[] {
+  if (!Array.isArray(value) || value.length === 0) invalidJournal();
+  const items: readonly unknown[] = value;
+  const services: HostService[] = [];
+  for (const item of items) {
+    const service = HOST_SERVICES.find((known) => known === item);
+    if (service === undefined || services.includes(service)) invalidJournal();
+    services.push(service);
+  }
+  return services;
 }
 
 export function parseTransactionJournal(bytes: Buffer): ModelConfigTransactionJournal {
@@ -101,10 +121,15 @@ export function parseTransactionJournal(bytes: Buffer): ModelConfigTransactionJo
   } catch {
     invalidJournal();
   }
+  if (!isRecord(value)) invalidJournal();
+  const agentOnly =
+    value.schemaVersion === AGENT_ONLY_JOURNAL_SCHEMA_VERSION &&
+    hasExactKeys(value, ["candidate", "phase", "previous", "schemaVersion"]);
+  const withServices =
+    value.schemaVersion === JOURNAL_SCHEMA_VERSION &&
+    hasExactKeys(value, ["candidate", "phase", "previous", "schemaVersion", "services"]);
   if (
-    !isRecord(value) ||
-    !hasExactKeys(value, ["candidate", "phase", "previous", "schemaVersion"]) ||
-    value.schemaVersion !== JOURNAL_SCHEMA_VERSION ||
+    (!agentOnly && !withServices) ||
     (value.phase !== "prepared" &&
       value.phase !== "activation_started" &&
       value.phase !== "rollback_started")
@@ -115,7 +140,15 @@ export function parseTransactionJournal(bytes: Buffer): ModelConfigTransactionJo
   // Decode all four values only after the outer shape and phase are proven exact.
   const [candidateConfig, candidateEnv] = decodePair(value.candidate);
   const [previousConfig, previousEnv] = decodePair(value.previous);
-  return { candidateConfig, candidateEnv, phase: value.phase, previousConfig, previousEnv };
+  const services = agentOnly ? (["agent"] as const) : decodeServices(value.services);
+  return {
+    candidateConfig,
+    candidateEnv,
+    phase: value.phase,
+    previousConfig,
+    previousEnv,
+    services,
+  };
 }
 
 export function serializeTransactionJournal(journal: ModelConfigTransactionJournal): Buffer {
@@ -133,6 +166,7 @@ export function serializeTransactionJournal(journal: ModelConfigTransactionJourn
       phase: journal.phase,
       previous,
       schemaVersion: JOURNAL_SCHEMA_VERSION,
+      services: journal.services,
     }),
   );
 }

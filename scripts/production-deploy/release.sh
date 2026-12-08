@@ -187,6 +187,72 @@ install_controller_scripts() {
   done
 }
 
+# The `osinara` command (plan 2026-12-06-installer-and-commands). An install made by the installer of
+# this release or later keeps the binary under BIN_DIR, the only tree this controller may write
+# (ProtectSystem=strict), and /usr/local/bin/osinara links to it. The binary is this release's own
+# asset, checked against the release's checksum file: the same immutable release over TLS as the
+# manifest and the archive. It runs after the deploy is recorded as succeeded, so nothing in it may
+# fail the deploy: the work runs in a subshell without the ERR trap, and a failure is only logged
+# (`osinara doctor` then names the version mismatch).
+download_command_asset() {
+  local release_json="$1" name="$2" output="$3" url
+  url="$(jq -er --arg name "$name" '[.assets[] | select(.name == $name)][0].url' "$release_json")" ||
+    return 1
+  [[ "$url" =~ $GITHUB_ASSET_URL_PATTERN ]] || return 1
+  # The binary is about 120 MB: a longer deadline than the other assets (the last --max-time wins).
+  curl_github_raw --max-time 900 --header 'Accept: application/octet-stream' \
+    --output "$output" "$url"
+}
+
+install_command_binary() {
+  local binary="$1"
+  local release_json="${WORK_DIR}/release.json"
+  local downloaded="${WORK_DIR}/osinara-linux-x64"
+  local checksum_file="${WORK_DIR}/osinara-linux-x64.sha256"
+  local temporary="${binary}.pending.$$"
+  local expected actual
+  download_command_asset "$release_json" "osinara-linux-x64" "$downloaded" || return 1
+  download_command_asset "$release_json" "osinara-linux-x64.sha256" "$checksum_file" || return 1
+  expected="$(head -c 64 "$checksum_file")" || return 1
+  [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || return 1
+  actual="$(sha256sum "$downloaded" | head -c 64)" || return 1
+  [[ "$actual" == "$expected" ]] || return 1
+  # A copy left by a failed install or rename is removed by update_command_binary.
+  install -m 0755 "$downloaded" "$temporary" || return 1
+  mv -f "$temporary" "$binary" || return 1
+}
+
+update_command_binary() {
+  local link="$1" binary="$2" saved_traps status=0
+  COMMAND_UPDATE_INTERRUPTED=0
+  # The whole step, its checks and its log lines included, ends on a signal without the deploy's
+  # handlers: the deploy is already recorded as succeeded.
+  saved_traps="$(trap -p TERM INT)"
+  trap 'COMMAND_UPDATE_INTERRUPTED=1' TERM INT
+  if [[ ! -L "$link" || "$(readlink "$link")" != "$binary" ]]; then
+    log_event "DEPLOY_CLI_UPDATE_SKIPPED" "The osinara command is not kept under ${binary}" || true
+  else
+    (
+      trap - ERR TERM INT
+      set +eE
+      install_command_binary "$binary"
+    ) || status=$?
+    # A copy a killed subshell left before its rename is about 120 MB on the server's disk.
+    rm -f "${binary}".pending.* || true
+    # Log lines are best effort: a failure here must not reach the deploy's ERR trap either.
+    if [[ "$status" == 0 ]]; then
+      log_event "DEPLOY_CLI_UPDATED" "osinara v${REQUESTED_VERSION}" || true
+    elif [[ "$COMMAND_UPDATE_INTERRUPTED" == 1 ]]; then
+      log_event "DEPLOY_CLI_UPDATE_INTERRUPTED" "A signal ended the osinara command update" || true
+    else
+      log_event "DEPLOY_CLI_UPDATE_FAILED" "The osinara command stays at its previous version" || true
+    fi
+  fi
+  trap - TERM INT
+  eval "$saved_traps"
+  return 0
+}
+
 validate_manifest() {
   local manifest="$1"
   local version="$2"

@@ -5,6 +5,9 @@
  * - `RootModelConfigFileStore.acquireLock`: a kernel lock outlives only its active holder process.
  * - Lock trust boundary: malformed, live-owner, wrong-mode, and symlink locks remain blocking.
  * - Durable journal I/O: exact mode, replacement, read, and removal behavior.
+ * - A managed file may have any of the modes the caller allows: the model config is 0644 after the
+ *   installer and may be 0600 after an update, as `status` and `doctor` accept (second review round
+ *   of plan 2026-12-06-installer-and-commands).
  */
 import { chmod, lstat, mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -106,5 +109,27 @@ describe("root model configuration journal", () => {
     const store = new RootModelConfigFileStore(paths, testSecurity);
 
     await expect(store.readJournal()).rejects.toThrow("OSINARA_MODEL_CONFIG_JOURNAL_UNTRUSTED");
+  });
+});
+
+describe("root model configuration managed files", () => {
+  it.each([0o644, 0o600])("accepts a model config with mode %o", async (mode) => {
+    await writeFile(paths.configPath, "{}", { mode });
+    await chmod(paths.configPath, mode);
+    const store = new RootModelConfigFileStore(paths, testSecurity);
+
+    await expect(
+      store.assertManagedFile(paths.configPath, [0o644, 0o600]),
+    ).resolves.toBeUndefined();
+  });
+
+  it.each([0o664, 0o4600])("refuses mode %o, outside the allowed ones", async (mode) => {
+    await writeFile(paths.configPath, "{}", { mode: 0o600 });
+    await chmod(paths.configPath, mode);
+    const store = new RootModelConfigFileStore(paths, testSecurity);
+
+    await expect(store.assertManagedFile(paths.configPath, [0o644, 0o600])).rejects.toMatchObject({
+      code: "OSINARA_MODEL_CONFIG_FILE_SECURITY_INVALID",
+    });
   });
 });

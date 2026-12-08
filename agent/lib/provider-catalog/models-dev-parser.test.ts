@@ -4,7 +4,7 @@
  * Constructs covered:
  * - Empty reasoning metadata never implies a reasoning mode.
  * - Budget-token reasoning and efforts outside the transport's union are excluded.
- * - An OpenAI-protocol toggle maps only to disabled reasoning.
+ * - A toggle on the Responses protocol maps only to disabled reasoning; its efforts are kept.
  * - Unknown metadata option contracts fail fast instead of being silently ignored.
  */
 import { describe, expect, it } from "vitest";
@@ -39,15 +39,30 @@ describe("enrichModelsFromModelsDev", () => {
     [[{ type: "effort", values: ["medium", "xhigh", "minimal"] }]],
   ])("does not invent an unsupported reasoning selection for %#", (reasoningOptions) => {
     const [model] = enrichModelsFromModelsDev(metadataCatalog(reasoningOptions), "deepseek", [
-      { id: "deepseek-v4-flash", protocol: "openai-chat-completions" },
+      { id: "deepseek-v4-flash", protocol: "deepseek-responses" },
     ]);
 
     expect(model.reasoningOptions).toEqual([]);
   });
 
-  it("keeps none for an OpenAI toggle when no provider-native enabled mode is expressible", () => {
+  it("keeps the efforts the Responses protocol accepts", () => {
+    const [model] = enrichModelsFromModelsDev(
+      metadataCatalog([{ type: "toggle" }, { type: "effort", values: ["low", "high", "max"] }]),
+      "deepseek",
+      [{ id: "deepseek-v4-flash", protocol: "deepseek-responses" }],
+    );
+
+    expect(model.reasoningOptions).toEqual([
+      { type: "none" },
+      { effort: "low", type: "effort" },
+      { effort: "high", type: "effort" },
+      { effort: "max", type: "effort" },
+    ]);
+  });
+
+  it("keeps none for a toggle when no provider-native enabled mode is expressible", () => {
     const [model] = enrichModelsFromModelsDev(metadataCatalog([{ type: "toggle" }]), "deepseek", [
-      { id: "deepseek-v4-flash", protocol: "openai-chat-completions" },
+      { id: "deepseek-v4-flash", protocol: "deepseek-responses" },
     ]);
 
     expect(model.reasoningOptions).toEqual([{ type: "none" }]);
@@ -58,7 +73,7 @@ describe("enrichModelsFromModelsDev", () => {
       enrichModelsFromModelsDev(
         metadataCatalog([{ type: "future-mode", value: true }]),
         "deepseek",
-        [{ id: "deepseek-v4-flash", protocol: "openai-chat-completions" }],
+        [{ id: "deepseek-v4-flash", protocol: "deepseek-responses" }],
       ),
     ).toThrow(
       expect.objectContaining<Partial<AppError>>({

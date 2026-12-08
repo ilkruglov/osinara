@@ -3,8 +3,9 @@
  *
  * Constructs covered:
  * - `buildModelProviderConfig`: maps installer-ready catalog metadata to exact schema v4.
- * - The DeepSeek Chat Completions endpoint, provider name and reasoning format; a catalog protocol
- *   that contradicts it is refused.
+ * - The native DeepSeek Responses endpoint and effort (plan 2026-12-06-installer-and-commands); a
+ *   catalog protocol that contradicts it is refused.
+ * - The silent memory review runs at effort low, as on the owner's server, only when the model offers it.
  * - Canonical reasoning membership and fail-fast model capability validation.
  */
 import { describe, expect, it } from "vitest";
@@ -20,7 +21,7 @@ function catalogModel(overrides: Partial<ProviderCatalogModel> = {}): ProviderCa
     displayName: "Provider model",
     id: "provider/model",
     maxOutputTokens: 8_000,
-    protocol: "openai-chat-completions",
+    protocol: "deepseek-responses",
     reasoningOptions: [{ type: "none" }, { effort: "high", type: "effort" }],
     supportsImageInput: false,
     supportsTools: true,
@@ -33,9 +34,8 @@ describe("buildModelProviderConfig", () => {
     {
       expected: {
         baseUrl: "https://api.deepseek.com",
-        protocol: "openai-chat-completions",
-        providerName: "deepseek",
-        reasoning: { effort: "high", format: "deepseek", type: "effort" },
+        protocol: "deepseek-responses",
+        reasoning: { effort: "high" },
       },
       model: catalogModel(),
       reasoning: { effort: "high", type: "effort" },
@@ -43,9 +43,8 @@ describe("buildModelProviderConfig", () => {
     {
       expected: {
         baseUrl: "https://api.deepseek.com",
-        protocol: "openai-chat-completions",
-        providerName: "deepseek",
-        reasoning: { format: "deepseek", type: "none" },
+        protocol: "deepseek-responses",
+        reasoning: { effort: "none" },
       },
       model: catalogModel({ reasoningOptions: [{ type: "none" }] }),
       reasoning: { type: "none" },
@@ -53,9 +52,8 @@ describe("buildModelProviderConfig", () => {
     {
       expected: {
         baseUrl: "https://api.deepseek.com",
-        protocol: "openai-chat-completions",
-        providerName: "deepseek",
-        reasoning: null,
+        protocol: "deepseek-responses",
+        reasoning: { effort: "none" },
       },
       model: catalogModel({ reasoningOptions: [] }),
       reasoning: null,
@@ -74,6 +72,34 @@ describe("buildModelProviderConfig", () => {
       expect(parseModelProviderConfig(config)).toEqual(config);
     },
   );
+
+  it("runs the silent memory review at effort low only when the model offers low", () => {
+    const withLow = catalogModel({
+      reasoningOptions: [
+        { type: "none" },
+        { effort: "low", type: "effort" },
+        { effort: "high", type: "effort" },
+      ],
+    });
+    const withoutLow = catalogModel();
+
+    expect(
+      buildModelProviderConfig("deepseek", withLow, { effort: "high", type: "effort" }, false).agent
+        .models.primary.memoryReviewReasoningEffort,
+    ).toBe("low");
+    expect(
+      buildModelProviderConfig("deepseek", withoutLow, { effort: "high", type: "effort" }, false)
+        .agent.models.primary,
+    ).not.toHaveProperty("memoryReviewReasoningEffort");
+  });
+
+  it("refuses an effort the Responses API does not accept", () => {
+    const model = catalogModel({ reasoningOptions: [{ effort: "medium", type: "effort" }] });
+
+    expect(() =>
+      buildModelProviderConfig("deepseek", model, { effort: "medium", type: "effort" }, false),
+    ).toThrow("AGENT_PROVIDER_CONFIG_REASONING_UNSUPPORTED");
+  });
 
   it("uses the same image-capable model for primary and vision and fixed voice model", () => {
     const model = catalogModel({ supportsImageInput: true });
@@ -140,18 +166,16 @@ describe("buildModelProviderConfig", () => {
     ).toThrow("AGENT_PROVIDER_CONFIG_MODEL_INVALID");
   });
 
-  it("rejects a model protocol that contradicts its fixed provider transport", () => {
-    expect(() =>
-      buildModelProviderConfig(
-        "deepseek",
-        catalogModel({ protocol: "anthropic-messages" }),
-        null,
-        false,
-      ),
-    ).toThrow("AGENT_PROVIDER_CONFIG_PROTOCOL_INVALID");
-  });
+  it.each(["anthropic-messages", "openai-chat-completions"] as const)(
+    "rejects a catalog protocol %s that contradicts the native Responses transport",
+    (protocol) => {
+      expect(() =>
+        buildModelProviderConfig("deepseek", catalogModel({ protocol }), null, false),
+      ).toThrow("AGENT_PROVIDER_CONFIG_PROTOCOL_INVALID");
+    },
+  );
 
-  it("rejects adaptive enabled reasoning on the DeepSeek Chat Completions transport", () => {
+  it("rejects adaptive enabled reasoning on the DeepSeek Responses transport", () => {
     const model = catalogModel({
       reasoningOptions: [{ mode: "adaptive", type: "enabled" }],
     });

@@ -50,12 +50,23 @@ if [ "$#" -ne 0 ]; then
   exit 64
 fi
 
-for command in curl sha256sum mktemp chmod id install rm; do
+for command in curl sha256sum mktemp chmod id install readlink rm; do
   if ! command -v "$command" >/dev/null 2>&1; then
     printf '%s\n' "OSINARA_BOOTSTRAP_COMMAND_MISSING: Недоступна обязательная команда $command" >&2
     exit 69
   fi
 done
+
+# A link to a present /opt/osinara/bin/osinara is a finished install whose updates replace the
+# command: `install` would turn the link into a plain file that never updates again, and the
+# installer refuses an installed host anyway. Checked before the download, so the answer does not
+# depend on GitHub; a dangling or foreign link is replaced as any old command is.
+if [ -L /usr/local/bin/osinara ] &&
+  [ "$(readlink /usr/local/bin/osinara)" = /opt/osinara/bin/osinara ] &&
+  [ -e /opt/osinara/bin/osinara ]; then
+  printf '%s\n' "OSINARA_BOOTSTRAP_ALREADY_INSTALLED: Мия уже установлена на этом сервере; команда osinara обновляется вместе с ней" >&2
+  exit 73
+fi
 
 temporary_asset="$(mktemp "${TMPDIR:-/tmp}/osinara-cli.XXXXXX")"
 cleanup() {

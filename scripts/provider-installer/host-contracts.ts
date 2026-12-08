@@ -9,7 +9,7 @@
  */
 import { z } from "zod";
 
-import type { InstallationExecutionResult } from "./contracts.js";
+import type { OwnerBootstrapCode } from "./contracts.js";
 import { InstallerError } from "./errors.js";
 
 const IMAGE_DIGEST = "[0-9a-f]{64}";
@@ -109,7 +109,7 @@ export function releaseEnvironmentFromManifest(bytes: Buffer, expectedVersion: s
   }
 }
 
-export function parseBootstrapProcessOutput(bytes: Buffer): InstallationExecutionResult {
+export function parseBootstrapProcessOutput(bytes: Buffer): OwnerBootstrapCode {
   try {
     return bootstrapSchema.parse(JSON.parse(bytes.toString("utf8")));
   } catch (error) {

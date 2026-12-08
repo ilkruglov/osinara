@@ -44,7 +44,7 @@ describe("atomic model configuration controller", () => {
     expect(files.files.get(paths.configPath)).toEqual(validConfig);
     expect(files.files.get(paths.envPath)).toEqual(
       Buffer.from(
-        "DATABASE_URL=postgres://local\r\nMODEL_API_KEY='new-model-key'\r\nBINARY=\xff\r\nGROQ_API_KEY='new-groq-key'\r\n",
+        "DATABASE_URL=postgres://local\r\nMODEL_API_KEY='new-model-key'\r\nBINARY='\xff'\r\nGROQ_API_KEY='new-groq-key'\r\n",
         "latin1",
       ),
     );
@@ -54,7 +54,9 @@ describe("atomic model configuration controller", () => {
     expect(files.files.has(paths.journalPath)).toBe(false);
   });
 
-  it("recovers a crash after the first rename without restarting an inactive candidate", async () => {
+  // A swapped file may already be running: an `osinara restart` between the crash and the recovery
+  // recreates services from it (Codex review of plan 2026-12-06-installer-and-commands).
+  it("recovers a crash after the first rename by restoring and reactivating the previous pair", async () => {
     const candidateEnv = Buffer.from("MODEL_API_KEY='new-model-key'\n");
     const { dependencies, files } = createDependencies();
     files.files.set(paths.configPath, validConfig);
@@ -67,6 +69,18 @@ describe("atomic model configuration controller", () => {
 
     expect(files.files.get(paths.configPath)).toEqual(previousConfig);
     expect(files.files.get(paths.envPath)).toEqual(previousEnv);
+    expect(files.files.has(paths.journalPath)).toBe(false);
+    expect(dependencies.restart).toHaveBeenCalledExactlyOnceWith(["agent"]);
+    expect(dependencies.health).toHaveBeenCalledOnce();
+  });
+
+  it("recovers a crash before any rename without restarting", async () => {
+    const candidateEnv = Buffer.from("MODEL_API_KEY='new-model-key'\n");
+    const { dependencies, files } = createDependencies();
+    files.files.set(paths.journalPath, transactionJournalBytes("prepared", candidateEnv));
+
+    await getCurrentModelSelection(dependencies);
+
     expect(files.files.has(paths.journalPath)).toBe(false);
     expect(dependencies.restart).not.toHaveBeenCalled();
     expect(dependencies.health).not.toHaveBeenCalled();
@@ -86,8 +100,8 @@ describe("atomic model configuration controller", () => {
     expect(files.files.get(paths.configPath)).toEqual(previousConfig);
     expect(files.files.get(paths.envPath)).toEqual(previousEnv);
     expect(files.files.has(paths.journalPath)).toBe(false);
-    expect(dependencies.restart).not.toHaveBeenCalled();
-    expect(dependencies.health).not.toHaveBeenCalled();
+    expect(dependencies.restart).toHaveBeenCalledExactlyOnceWith(["agent"]);
+    expect(dependencies.health).toHaveBeenCalledOnce();
   });
 
   it("recovers a crash after restart by restoring and activating the previous pair", async () => {

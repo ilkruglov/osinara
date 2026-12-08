@@ -19,7 +19,7 @@ const completeModel: NormalizedModel = {
   displayName: "DeepSeek Reasoner",
   id: "deepseek-reasoner",
   maxOutputTokens: 16_000,
-  protocol: "openai-chat-completions",
+  protocol: "deepseek-responses",
   reasoningOptions: [{ effort: "high", type: "effort" }],
   supportsImageInput: false,
   supportsTools: true,
@@ -71,13 +71,49 @@ describe("createProviderAdapters", () => {
     expect(validateModelProviderSmoke).toHaveBeenCalledWith({
       apiKey: "provider-key",
       config: expect.objectContaining({
+        agent: expect.objectContaining({
+          transport: {
+            baseUrl: "https://api.deepseek.com",
+            protocol: "deepseek-responses",
+            reasoning: { effort: "high" },
+          },
+        }) as unknown,
         provider: "deepseek",
         schemaVersion: 4,
         voice: { enabled: false },
       }) as ModelProviderConfig,
       fetch,
+      log: expect.any(Function) as unknown,
       timeoutMs: 30_000,
     });
+  });
+
+  it("keeps the transport's request and usage lines off the installer terminal", async () => {
+    // Like the real transport: without a sink of its own the line goes to stdout.
+    const validateModelProviderSmoke = vi.fn(async (options: { log?: (line: string) => void }) => {
+      (options.log ?? console.log)('{"code":"AGENT_MODEL_REQUEST"}');
+    });
+    const consoleLog = vi.spyOn(console, "log").mockImplementation(() => {});
+    const consoleInfo = vi.spyOn(console, "info").mockImplementation(() => {});
+    const adapters = createProviderAdapters({
+      catalogTimeoutMs: 10_000,
+      fetch: vi.fn(),
+      fetchProviderCatalog: vi.fn(),
+      smokeTimeoutMs: 30_000,
+      validateModelProviderSmoke,
+    });
+
+    try {
+      await adapters.validateModel("deepseek", "provider-key", completeModel, {
+        effort: "high",
+        type: "effort",
+      });
+      expect(consoleLog).not.toHaveBeenCalled();
+      expect(consoleInfo).not.toHaveBeenCalled();
+    } finally {
+      consoleLog.mockRestore();
+      consoleInfo.mockRestore();
+    }
   });
 
   it("preserves expected application diagnostics for the installer CLI", async () => {

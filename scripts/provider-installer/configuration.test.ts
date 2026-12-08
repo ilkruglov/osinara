@@ -9,7 +9,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
-  MODEL_PROVIDER_OPTIONS,
+  MODEL_PROVIDER,
   buildOwnerBootstrapOutput,
   generateInternalSecrets,
   requireCredential,
@@ -17,7 +17,7 @@ import {
 
 describe("provider installer configuration", () => {
   it("offers DeepSeek as the only provider variant", () => {
-    expect(MODEL_PROVIDER_OPTIONS.map(({ value }) => value)).toEqual(["deepseek"]);
+    expect(MODEL_PROVIDER).toBe("deepseek");
   });
 
   it("generates each required internal secret independently", () => {

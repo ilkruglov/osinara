@@ -12,7 +12,8 @@
  */
 export type ProviderId = "deepseek";
 
-export type ProviderProtocol = "anthropic-messages" | "openai-chat-completions";
+export type ProviderProtocol =
+  "anthropic-messages" | "deepseek-responses" | "openai-chat-completions";
 
 export type ReasoningEffort = "max" | "xhigh" | "high" | "medium" | "low" | "minimal";
 

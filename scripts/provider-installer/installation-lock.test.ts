@@ -42,9 +42,9 @@ describe("initial installation kernel lock", () => {
     await secondRelease();
   });
 
-  it("rejects a lock file with permissive mode", async () => {
+  it.each([0o644, 0o4600])("rejects a lock file with mode %o", async (mode) => {
     await writeFile(LOCK_PATH, "999999999\n", { mode: 0o600 });
-    await chmod(LOCK_PATH, 0o644);
+    await chmod(LOCK_PATH, mode);
 
     await expect(acquireInstallationLock(LOCK_PATH, security)).rejects.toMatchObject({
       code: "OSINARA_INSTALL_LOCK_UNTRUSTED",

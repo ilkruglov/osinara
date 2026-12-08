@@ -96,13 +96,17 @@ function parseEnvironmentValues(source: string): {
   return { indexes, lines, values };
 }
 
+/** `search` and `hash` hide an empty "?" or "#"; `href` keeps them and percent-encodes them elsewhere. */
+function hasQueryOrFragment(url: URL): boolean {
+  return url.href.includes("?") || url.href.includes("#");
+}
+
 function normalizedCallbackUri(value: string): string {
   const url = new URL(value);
   if (
     url.protocol !== "https:" ||
     url.pathname !== GOOGLE_OAUTH_CALLBACK_PATH ||
-    url.search ||
-    url.hash
+    hasQueryOrFragment(url)
   ) {
     throw new Error(
       `AGENT_GOOGLE_SETUP_REDIRECT_INVALID: OAuth callback должен иметь вид https://host${GOOGLE_OAUTH_CALLBACK_PATH}`,
@@ -113,7 +117,7 @@ function normalizedCallbackUri(value: string): string {
 
 function normalizedPublicBaseUrl(value: string): string {
   const url = new URL(value);
-  if (url.protocol !== "https:" || url.pathname !== "/" || url.search || url.hash) {
+  if (url.protocol !== "https:" || url.pathname !== "/" || hasQueryOrFragment(url)) {
     throw new Error(
       "AGENT_GOOGLE_SETUP_PUBLIC_URL_INVALID: PUBLIC_BASE_URL должен быть HTTPS origin без пути",
     );
@@ -243,7 +247,8 @@ export async function configureGoogleWorkspaceEnvironment(
   const clientJsonPath = resolve(input.clientJsonPath);
   const envFilePath = resolve(input.envFilePath);
   const [clientMode, envMode] = await Promise.all([stat(clientJsonPath), stat(envFilePath)]);
-  if ((clientMode.mode & 0o777) !== 0o600 || (envMode.mode & 0o777) !== 0o600) {
+  // 0o7777 keeps setuid, setgid and sticky: 04600 is not 0600.
+  if ((clientMode.mode & 0o7777) !== 0o600 || (envMode.mode & 0o7777) !== 0o600) {
     throw new Error(
       "AGENT_GOOGLE_SETUP_FILE_MODE_INVALID: OAuth JSON и .env должны иметь права 0600",
     );
@@ -280,7 +285,7 @@ export async function syncGoogleWorkspaceEnvironment(
     );
   }
   const [sourceMode, envMode] = await Promise.all([stat(sourceEnvFilePath), stat(envFilePath)]);
-  if ((sourceMode.mode & 0o777) !== 0o600 || (envMode.mode & 0o777) !== 0o600) {
+  if ((sourceMode.mode & 0o7777) !== 0o600 || (envMode.mode & 0o7777) !== 0o600) {
     throw new Error(
       "AGENT_GOOGLE_SETUP_FILE_MODE_INVALID: Исходный и целевой .env должны иметь права 0600",
     );

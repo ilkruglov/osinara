@@ -1,37 +1,38 @@
 /**
- * Byte-preserving model credential environment transformation.
+ * Byte-preserving `.env` edits.
  *
  * Exports:
- * - `buildModelEnvironment`: replaces exact credential assignments and preserves all unknown bytes.
+ * - `setEnvironmentAssignments`: replaces, removes, or appends exact assignments and preserves every
+ *   unrelated byte and line ending.
+ * - `readEnvironmentAssignments`: reads the values of named variables (quoted or bare).
+ * - `buildModelEnvironment`: the model and Groq credentials as such an edit.
  * - `readModelCredentialPresence`: reports target assignment presence without exposing values.
+ *
+ * Key constructs:
+ * - Values are written single-quoted, as the installer writes them: Compose and systemd's
+ *   `EnvironmentFile` both read them literally, so a value may hold no whitespace, quote,
+ *   backslash (Compose reads a backslash before the closing quote as an escape) or NUL.
+ * - Only the installer's own lines are accepted: a comment, a blank line, `NAME='value'` or
+ *   `NAME=value` with a plain bare value. Any other line (Compose's colon form, inline comments,
+ *   `${VAR}`, other quotes, `export`, a byte order mark) is refused with its line number: two review
+ *   rounds found such lines read one way here and another by Compose, once replacing the Google
+ *   encryption key (owner's decision, plan 2026-12-06-installer-and-commands).
  */
 import { modelConfigError } from "./errors.js";
 
-const MODEL_KEY = Buffer.from("MODEL_API_KEY=");
-const GROQ_KEY = Buffer.from("GROQ_API_KEY=");
 const LINE_FEED = 0x0a;
 const CARRIAGE_RETURN = 0x0d;
 const NUL = 0x00;
+const COMMENT_OR_BLANK = /^[\t ]*(?:#.*)?$/su;
+// A bare value is printable ASCII without quotes, `#`, `$` or a backslash: the installer writes
+// nothing else bare, and Compose trims Unicode spaces (a no-break space from a web page) that a
+// wider class would keep. Lines are matched as latin1, so every class here is ASCII.
+const ASSIGNMENT =
+  /^([A-Za-z_][A-Za-z0-9_]*)=(?:'([^'\\\r\n]*)'|([\x21\x25\x26\x28-\x5b\x5d-\x7e]*))$/su;
 
 interface EnvironmentLine {
   readonly content: Buffer;
   readonly ending: Buffer;
-}
-
-interface ParsedTargets {
-  readonly groqIndexes: number[];
-  readonly lines: EnvironmentLine[];
-  readonly modelIndexes: number[];
-}
-
-function targetName(content: Buffer): "groq" | "model" | undefined {
-  // dotenv accepts optional leading whitespace and `export`; inspect only ASCII syntax, never values.
-  const assignment = content
-    .toString("latin1")
-    .match(/^[\t ]*(?:export[\t ]+)?(MODEL_API_KEY|GROQ_API_KEY)[\t ]*=/u);
-  if (assignment?.[1] === "MODEL_API_KEY") return "model";
-  if (assignment?.[1] === "GROQ_API_KEY") return "groq";
-  return undefined;
 }
 
 function splitLines(source: Buffer): EnvironmentLine[] {
@@ -51,30 +52,46 @@ function splitLines(source: Buffer): EnvironmentLine[] {
   return lines;
 }
 
-function parseTargets(source: Buffer): ParsedTargets {
-  const lines = splitLines(source);
-  const modelIndexes: number[] = [];
-  const groqIndexes: number[] = [];
-  lines.forEach((line, index) => {
-    const target = targetName(line.content);
-    if (target === "model") modelIndexes.push(index);
-    if (target === "groq") groqIndexes.push(index);
-  });
-  if (modelIndexes.length > 1 || groqIndexes.length > 1) {
-    throw modelConfigError(
-      "OSINARA_MODEL_CONFIG_ENV_DUPLICATE",
-      "В .env обнаружены повторяющиеся MODEL_API_KEY или GROQ_API_KEY; удалите дубликаты и повторите операцию",
-    );
-  }
-  return { groqIndexes, lines, modelIndexes };
+function unsupportedLine(index: number): never {
+  throw modelConfigError(
+    "OSINARA_MODEL_CONFIG_ENV_UNSUPPORTED",
+    `В .env на строке ${String(index + 1)} запись не в формате установщика (ИМЯ='значение'); команда такой файл не правит. Приведите строку к этому виду и повторите`,
+  );
 }
 
-function credentialBytes(value: string, name: string): Buffer {
+/** The variable a line assigns, null for a comment or a blank line; any other line is refused. */
+function assignmentName(line: EnvironmentLine, index: number): string | null {
+  const text = line.content.toString("latin1");
+  if (COMMENT_OR_BLANK.test(text)) return null;
+  return text.match(ASSIGNMENT)?.[1] ?? unsupportedLine(index);
+}
+
+/** Line indexes of each named variable; a name assigned twice cannot be edited safely. */
+function indexesOf(lines: EnvironmentLine[], names: readonly string[]): Map<string, number> {
+  const wanted = new Set(names);
+  const found = new Map<string, number>();
+  const duplicated = new Set<string>();
+  lines.forEach((line, index) => {
+    const name = assignmentName(line, index);
+    if (name === null || !wanted.has(name)) return;
+    if (found.has(name)) duplicated.add(name);
+    found.set(name, index);
+  });
+  if (duplicated.size > 0) {
+    throw modelConfigError(
+      "OSINARA_MODEL_CONFIG_ENV_DUPLICATE",
+      `В .env обнаружены повторяющиеся ${[...duplicated].sort().join(", ")}; удалите дубликаты и повторите операцию`,
+    );
+  }
+  return found;
+}
+
+function quotedValue(value: string, name: string): Buffer {
   const bytes = Buffer.from(value, "utf8");
-  if (!bytes.length || /[\s']/u.test(value) || bytes.includes(NUL)) {
+  if (!bytes.length || /[\s'\\]/u.test(value) || bytes.includes(NUL)) {
     throw modelConfigError(
       "OSINARA_MODEL_CONFIG_CREDENTIAL_INVALID",
-      `Обязательное значение ${name} пусто или содержит пробельные либо нулевые символы`,
+      `Обязательное значение ${name} пусто или содержит пробелы, кавычку, обратную косую черту либо нулевой символ`,
     );
   }
   return Buffer.concat([Buffer.from("'"), bytes, Buffer.from("'")]);
@@ -84,6 +101,59 @@ function preferredEnding(lines: EnvironmentLine[]): Buffer {
   return lines.find((line) => line.ending.length > 0)?.ending ?? Buffer.from("\n");
 }
 
+/** `null` removes the assignment; a string replaces it in place or appends it at the end. */
+export function setEnvironmentAssignments(
+  source: Buffer,
+  assignments: Readonly<Record<string, string | null>>,
+): Buffer {
+  const names = Object.keys(assignments);
+  const rendered = new Map<string, Buffer>();
+  for (const name of names) {
+    const value = assignments[name];
+    if (value !== null && value !== undefined) {
+      rendered.set(name, Buffer.concat([Buffer.from(`${name}=`), quotedValue(value, name)]));
+    }
+  }
+  const lines = splitLines(source);
+  const indexes = indexesOf(lines, names);
+  const byIndex = new Map([...indexes].map(([name, index]) => [index, name]));
+  const ending = preferredEnding(lines);
+  const output: Buffer[] = [];
+
+  // Existing target lines retain their original line ending; a removed one leaves no blank line.
+  lines.forEach((line, index) => {
+    const name = byIndex.get(index);
+    if (name === undefined) {
+      output.push(line.content, line.ending);
+      return;
+    }
+    const replacement = rendered.get(name);
+    if (replacement) output.push(replacement, line.ending);
+  });
+
+  // Missing assignments are appended without rewriting or decoding any unrelated source bytes.
+  const appended = [...rendered].filter(([name]) => !indexes.has(name));
+  if (appended.length > 0 && output.length > 0 && !output.at(-1)?.equals(ending)) {
+    output.push(ending);
+  }
+  for (const [, line] of appended) output.push(line, ending);
+  return Buffer.concat(output);
+}
+
+/** Values of the named variables present in the file; absent names are left out. */
+export function readEnvironmentAssignments(
+  source: Buffer,
+  names: readonly string[],
+): Record<string, string> {
+  const lines = splitLines(source);
+  const values: Record<string, string> = {};
+  for (const [name, index] of indexesOf(lines, names)) {
+    const match = lines[index]?.content.toString("utf8").match(ASSIGNMENT);
+    values[name] = match?.[2] ?? match?.[3] ?? "";
+  }
+  return values;
+}
+
 export function buildModelEnvironment(
   source: Buffer,
   input: {
@@ -91,47 +161,20 @@ export function buildModelEnvironment(
     readonly modelApiKey: string;
   },
 ): Buffer {
-  const parsed = parseTargets(source);
-  const modelAssignment = Buffer.concat([
-    MODEL_KEY,
-    credentialBytes(input.modelApiKey, "MODEL_API_KEY"),
-  ]);
-  const groqAssignment =
-    input.groqApiKey === undefined
-      ? undefined
-      : Buffer.concat([GROQ_KEY, credentialBytes(input.groqApiKey, "GROQ_API_KEY")]);
-  const ending = preferredEnding(parsed.lines);
-  const output: Buffer[] = [];
-
-  // Existing target lines retain their original line ending; an omitted Groq credential removes stale access.
-  parsed.lines.forEach((line, index) => {
-    if (parsed.modelIndexes.includes(index)) {
-      output.push(modelAssignment, line.ending);
-      return;
-    }
-    if (parsed.groqIndexes.includes(index)) {
-      if (groqAssignment) output.push(groqAssignment, line.ending);
-      return;
-    }
-    output.push(line.content, line.ending);
+  // An omitted Groq credential removes stale access.
+  return setEnvironmentAssignments(source, {
+    MODEL_API_KEY: input.modelApiKey,
+    GROQ_API_KEY: input.groqApiKey ?? null,
   });
-
-  // Missing assignments are appended without rewriting or decoding any unrelated source bytes.
-  if (parsed.modelIndexes.length === 0 || (groqAssignment && parsed.groqIndexes.length === 0)) {
-    if (output.length > 0 && !output.at(-1)?.equals(ending)) output.push(ending);
-    if (parsed.modelIndexes.length === 0) output.push(modelAssignment, ending);
-    if (groqAssignment && parsed.groqIndexes.length === 0) output.push(groqAssignment, ending);
-  }
-  return Buffer.concat(output);
 }
 
 export function readModelCredentialPresence(source: Buffer): {
   readonly groqApiKeyConfigured: boolean;
   readonly modelApiKeyConfigured: boolean;
 } {
-  const parsed = parseTargets(source);
+  const indexes = indexesOf(splitLines(source), ["MODEL_API_KEY", "GROQ_API_KEY"]);
   return {
-    groqApiKeyConfigured: parsed.groqIndexes.length === 1,
-    modelApiKeyConfigured: parsed.modelIndexes.length === 1,
+    groqApiKeyConfigured: indexes.has("GROQ_API_KEY"),
+    modelApiKeyConfigured: indexes.has("MODEL_API_KEY"),
   };
 }

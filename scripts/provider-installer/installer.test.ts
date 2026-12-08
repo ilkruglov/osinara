@@ -10,72 +10,9 @@ import { createHash } from "node:crypto";
 
 import { describe, expect, it, vi } from "vitest";
 
-import type {
-  InstallerDependencies,
-  NormalizedModel,
-  PromptAdapter,
-  ReleaseAssets,
-} from "./contracts.js";
+import type { NormalizedModel } from "./contracts.js";
 import { runInteractiveInstaller } from "./installer.js";
-
-const archive = Buffer.from("immutable release archive");
-const releaseAssets: ReleaseAssets = {
-  archive,
-  archiveSha256: createHash("sha256").update(archive).digest("hex"),
-  version: "1.2.3",
-};
-
-const model: NormalizedModel = {
-  contextWindowTokens: 128_000,
-  defaultReasoningOption: { effort: "high", type: "effort" },
-  displayName: "DeepSeek Reasoner",
-  id: "deepseek-reasoner",
-  maxOutputTokens: 16_000,
-  protocol: "openai-chat-completions",
-  reasoningOptions: [{ effort: "high", type: "effort" }],
-  supportsImageInput: false,
-  supportsTools: true,
-};
-
-function prompts(overrides: Partial<PromptAdapter> = {}): PromptAdapter {
-  return {
-    confirm: vi.fn().mockResolvedValue(false),
-    secret: vi.fn().mockResolvedValueOnce("123456:Abc_def-123").mockResolvedValueOnce("model-key"),
-    select: vi
-      .fn()
-      .mockResolvedValueOnce("sslip-io")
-      .mockResolvedValueOnce("deepseek")
-      .mockResolvedValueOnce(model.id),
-    text: vi.fn(),
-    ...overrides,
-  };
-}
-
-function dependencies(overrides: Partial<InstallerDependencies> = {}): InstallerDependencies {
-  return {
-    executeInstallation: vi.fn().mockResolvedValue({
-      bootstrapCode: "bootstrap_secret-123",
-      bootstrapExpiresAt: "2026-08-12T12:15:00.000Z",
-    }),
-    generateSecret: vi.fn((purpose: string) => `secret-${purpose}-abcdefghijklmnopqrstuvwxyz`),
-    getTelegramMe: vi.fn().mockResolvedValue({
-      ok: true,
-      result: { id: 123456, is_bot: true, username: "Osinara_Test_Bot" },
-    }),
-    listModels: vi.fn().mockResolvedValue([model]),
-    now: vi.fn(() => new Date("2026-08-12T12:00:00.000Z")),
-    prompts: prompts(),
-    publicIpv4Sources: [
-      { id: "first", observe: vi.fn().mockResolvedValue("8.8.8.8") },
-      { id: "second", observe: vi.fn().mockResolvedValue("8.8.8.8") },
-    ],
-    resolveIpv4: vi.fn(),
-    resolveReleaseAssets: vi.fn().mockResolvedValue(releaseAssets),
-    validateModel: vi.fn().mockResolvedValue(undefined),
-    validateGroq: vi.fn().mockResolvedValue(undefined),
-    ...overrides,
-  };
-}
+import { dependencies, model, prompts, releaseAssets } from "./installer.test-support.js";
 
 describe("provider installer orchestration", () => {
   it("installs a validated sslip.io setup and returns executor-issued bootstrap output", async () => {
@@ -84,6 +21,7 @@ describe("provider installer orchestration", () => {
     await expect(runInteractiveInstaller(deps)).resolves.toEqual({
       address: "https://8-8-8-8.sslip.io",
       botUsername: "Osinara_Test_Bot",
+      commandUpdatesItself: true,
       ownerBootstrap: {
         code: "OSINARA_OWNER_BOOTSTRAP_READY",
         expiresAt: "2026-08-12T12:15:00.000Z",
@@ -128,8 +66,8 @@ describe("provider installer orchestration", () => {
       select: vi
         .fn()
         .mockResolvedValueOnce("custom-domain")
-        .mockResolvedValueOnce("deepseek")
-        .mockResolvedValueOnce(model.id),
+        .mockResolvedValueOnce(model.id)
+        .mockResolvedValue("keep"),
       text: vi.fn().mockResolvedValue("Bot.Example.com"),
     });
     const deps = dependencies({
@@ -156,9 +94,9 @@ describe("provider installer orchestration", () => {
       select: vi
         .fn()
         .mockResolvedValueOnce("sslip-io")
-        .mockResolvedValueOnce("deepseek")
         .mockResolvedValueOnce(secondModel.id)
-        .mockResolvedValueOnce("effort:max"),
+        .mockResolvedValueOnce("effort:max")
+        .mockResolvedValue("keep"),
     });
     const deps = dependencies({
       listModels: vi.fn().mockResolvedValue([model, secondModel]),
@@ -179,7 +117,7 @@ describe("provider installer orchestration", () => {
       }),
     );
     expect(multiPrompts.select).toHaveBeenNthCalledWith(
-      4,
+      3,
       "Выберите reasoning для DeepSeek V4 Flash",
       [
         { label: "Без рассуждений", value: "none" },
@@ -197,8 +135,8 @@ describe("provider installer orchestration", () => {
     const select = vi
       .fn()
       .mockResolvedValueOnce("sslip-io")
-      .mockResolvedValueOnce("deepseek")
-      .mockResolvedValueOnce(modelWithoutReasoning.id);
+      .mockResolvedValueOnce(modelWithoutReasoning.id)
+      .mockResolvedValue("keep");
     const deps = dependencies({
       listModels: vi.fn().mockResolvedValue([modelWithoutReasoning]),
       prompts: prompts({ select }),
@@ -206,7 +144,8 @@ describe("provider installer orchestration", () => {
 
     await runInteractiveInstaller(deps);
 
-    expect(select).toHaveBeenCalledTimes(3);
+    const questions = select.mock.calls.map(([question]) => String(question));
+    expect(questions.filter((question) => question.startsWith("Выберите reasoning"))).toEqual([]);
     expect(deps.validateModel).toHaveBeenCalledWith(
       "deepseek",
       "model-key",
@@ -234,7 +173,6 @@ describe("provider installer orchestration", () => {
         select: vi
           .fn()
           .mockResolvedValueOnce("sslip-io")
-          .mockResolvedValueOnce("deepseek")
           .mockResolvedValueOnce(modelWithChoices.id)
           .mockResolvedValueOnce("effort:max"),
       }),
@@ -333,11 +271,7 @@ describe("provider installer orchestration", () => {
     const deps = dependencies({
       executeInstallation,
       prompts: prompts({
-        select: vi
-          .fn()
-          .mockResolvedValueOnce("sslip-io")
-          .mockResolvedValueOnce("deepseek")
-          .mockResolvedValueOnce("stale-model-id"),
+        select: vi.fn().mockResolvedValueOnce("sslip-io").mockResolvedValueOnce("stale-model-id"),
       }),
     });
 
@@ -415,11 +349,40 @@ describe("provider installer orchestration", () => {
       executeInstallation: vi.fn().mockResolvedValue({
         bootstrapCode: "bootstrap_secret-123",
         bootstrapExpiresAt: "2026-08-12T11:59:59.000Z",
+        commandUpdatesItself: true,
       }),
     });
 
     await expect(runInteractiveInstaller(deps)).rejects.toMatchObject({
       code: "OSINARA_INSTALL_BOOTSTRAP_OUTPUT_INVALID",
+      message: expect.stringContaining("истекший") as unknown,
+    });
+  });
+
+  it("rejects executor output that does not say whether the command moved", async () => {
+    const deps = dependencies({
+      executeInstallation: vi.fn().mockResolvedValue({
+        bootstrapCode: "bootstrap_secret-123",
+        bootstrapExpiresAt: "2026-08-12T12:15:00.000Z",
+      }),
+    });
+
+    await expect(runInteractiveInstaller(deps)).rejects.toMatchObject({
+      code: "OSINARA_INSTALL_COMMAND_LAYOUT_UNKNOWN",
+    });
+  });
+
+  it("rejects a flag about the command that is not a boolean", async () => {
+    const deps = dependencies({
+      executeInstallation: vi.fn().mockResolvedValue({
+        bootstrapCode: "bootstrap_secret-123",
+        bootstrapExpiresAt: "2026-08-12T12:15:00.000Z",
+        commandUpdatesItself: "false",
+      }),
+    });
+
+    await expect(runInteractiveInstaller(deps)).rejects.toMatchObject({
+      code: "OSINARA_INSTALL_COMMAND_LAYOUT_UNKNOWN",
     });
   });
 

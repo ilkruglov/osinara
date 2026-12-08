@@ -2,16 +2,28 @@
  * Root-owned atomic model configuration transaction.
  *
  * Exports:
- * - `applyModelConfiguration`: validates, preflights, activates, and rolls back one configuration.
+ * - `applyHostSettings`: builds one change of the model config and `.env` from the active files,
+ *   then validates, preflights, activates its services, and rolls back the same services.
+ * - `applyModelConfiguration`: the model selection and its credentials as one such change.
  * - `getCurrentModelSelection`: returns the active provider/model selection for CLI output.
  * - `getModelConfigStatus`: returns selection and credential presence without secret values.
+ * - `readHostSettings`: the active model config and `.env` after recovery, for a dialog to read.
+ * - `runExclusively`: runs an operation that recreates services (`osinara restart`) under both
+ *   locks after recovery, so it never meets an update or a change half done.
  *
  * Key constructs:
- * - Durable recovery restores journaled previous bytes before every command.
+ * - Durable recovery restores journaled previous bytes before every command and recreates the
+ *   services the interrupted change named.
+ * - A change or a recovery holds the deploy controller's lock too: an update stops and replaces
+ *   the same services (Codex review of plan 2026-12-06-installer-and-commands). Reading the
+ *   configuration needs only the controller's own lock.
  * - Lock execution preserves the primary transaction error over cleanup failures.
  */
 import type {
   ApplyModelConfigurationInput,
+  HostService,
+  HostSettingsChange,
+  HostSettingsFiles,
   ModelConfigDependencies,
   ModelConfigStatus,
   ModelSelection,
@@ -19,6 +31,7 @@ import type {
 } from "./contracts.js";
 import { buildModelEnvironment, readModelCredentialPresence } from "./environment.js";
 import { ModelConfigError, modelConfigError } from "./errors.js";
+import type { ModelProviderConfig } from "../../agent/lib/model-provider-config-schema.js";
 import { parseModelProviderConfigBytes, toModelSelection } from "./schema.js";
 import {
   createTransactionJournal,
@@ -31,10 +44,14 @@ import type { ModelConfigTransactionJournal } from "./transaction-journal.js";
 const CONFIG_MODE = 0o644;
 const ENV_MODE = 0o600;
 
+// The installer writes the model config 0644; an update may leave it 0600, which `status` and
+// `doctor` accept too. Files written here are always CONFIG_MODE.
+const ACCEPTED_CONFIG_MODES = [CONFIG_MODE, 0o600];
+
 async function assertManagedState(dependencies: ModelConfigDependencies): Promise<void> {
   await dependencies.assertRoot();
-  await dependencies.files.assertManagedFile(dependencies.paths.configPath, CONFIG_MODE);
-  await dependencies.files.assertManagedFile(dependencies.paths.envPath, ENV_MODE);
+  await dependencies.files.assertManagedFile(dependencies.paths.configPath, ACCEPTED_CONFIG_MODES);
+  await dependencies.files.assertManagedFile(dependencies.paths.envPath, [ENV_MODE]);
 }
 
 async function stagePair(
@@ -75,7 +92,7 @@ async function restorePrevious(
   dependencies: ModelConfigDependencies,
   configBytes: Buffer,
   envBytes: Buffer,
-  reactivate: boolean,
+  reactivate: readonly HostService[] | null,
 ): Promise<void> {
   const rollback = await stagePair(dependencies, configBytes, envBytes);
   try {
@@ -85,8 +102,8 @@ async function restorePrevious(
     await Promise.allSettled(rollback.map((file) => dependencies.files.discard(file)));
     throw error;
   }
-  if (reactivate) {
-    await dependencies.restart();
+  if (reactivate !== null) {
+    await dependencies.restart(reactivate);
     await dependencies.health();
   }
 }
@@ -113,10 +130,22 @@ function pairMemberMatches(active: Buffer, previous: Buffer, candidate: Buffer):
   return bytesMatch(active, previous) || bytesMatch(active, candidate);
 }
 
-async function recoverPendingTransaction(dependencies: ModelConfigDependencies): Promise<void> {
+/** Takes the deploy controller's lock once per transaction; a running update refuses. */
+type HoldUpdate = () => Promise<void>;
+
+async function recoverPendingTransaction(
+  dependencies: ModelConfigDependencies,
+  holdUpdate: HoldUpdate,
+  /**
+   * False for the rollback of this process's own failed change: under both locks nothing could
+   * have run its swapped files. True for a journal left by a crash: `osinara restart` may have.
+   */
+  swappedMayRun = true,
+): Promise<void> {
   const journalBytes = await dependencies.files.readJournal();
   if (journalBytes === null) return;
   const journal = parseTransactionJournal(journalBytes);
+  await holdUpdate();
   const [activeConfig, activeEnv] = await Promise.all([
     dependencies.files.read(dependencies.paths.configPath),
     dependencies.files.read(dependencies.paths.envPath),
@@ -130,7 +159,12 @@ async function recoverPendingTransaction(dependencies: ModelConfigDependencies):
     throw ambiguousFailure();
   }
 
-  const activationMayHaveBegun = journal.phase !== "prepared";
+  // A swapped file may already run: `osinara restart` between a crash and this recovery recreates
+  // services from it. Only a prepared journal with both files untouched needs no restart.
+  const swapped =
+    !bytesMatch(activeConfig, journal.previousConfig) ||
+    !bytesMatch(activeEnv, journal.previousEnv);
+  const activationMayHaveBegun = journal.phase !== "prepared" || (swappedMayRun && swapped);
   let recoveryJournal = journal;
   if (activationMayHaveBegun && journal.phase !== "rollback_started") {
     recoveryJournal = withJournalPhase(journal, "rollback_started");
@@ -143,7 +177,7 @@ async function recoverPendingTransaction(dependencies: ModelConfigDependencies):
       dependencies,
       recoveryJournal.previousConfig,
       recoveryJournal.previousEnv,
-      activationMayHaveBegun,
+      activationMayHaveBegun ? recoveryJournal.services : null,
     );
     await dependencies.files.removeJournal();
   } catch {
@@ -153,26 +187,37 @@ async function recoverPendingTransaction(dependencies: ModelConfigDependencies):
 
 async function runUnderRecoveredLock<T>(
   dependencies: ModelConfigDependencies,
-  operation: () => Promise<T>,
+  operation: (holdUpdate: HoldUpdate) => Promise<T>,
 ): Promise<T> {
   const release = await dependencies.files.acquireLock();
+  let releaseUpdate: (() => Promise<void>) | undefined;
+  const holdUpdate: HoldUpdate = async () => {
+    releaseUpdate ??= await dependencies.excludeUpdate();
+  };
   let primaryFailure: unknown;
   try {
     await assertManagedState(dependencies);
-    await recoverPendingTransaction(dependencies);
+    await recoverPendingTransaction(dependencies, holdUpdate);
     await assertManagedState(dependencies);
-    return await operation();
+    return await operation(holdUpdate);
   } catch (error) {
     primaryFailure = error;
     throw error;
   } finally {
-    try {
-      await release();
-    } catch (releaseError) {
-      // Lock cleanup is actionable only when no more important transaction failure exists.
-      // oxlint-disable-next-line eslint/no-unsafe-finally -- only thrown when no primary failure would be replaced
-      if (primaryFailure === undefined) throw releaseError;
+    // Every lock is released even when an earlier release fails: a held lock blocks every later
+    // command, and its holder keeps this process alive.
+    let releaseFailure: unknown;
+    for (const step of [releaseUpdate, release]) {
+      if (step === undefined) continue;
+      try {
+        await step();
+      } catch (releaseError) {
+        releaseFailure ??= releaseError;
+      }
     }
+    // Lock cleanup is actionable only when no more important transaction failure exists.
+    // oxlint-disable-next-line eslint/no-unsafe-finally -- only thrown when no primary failure would be replaced
+    if (releaseFailure !== undefined && primaryFailure === undefined) throw releaseFailure;
   }
 }
 
@@ -183,17 +228,18 @@ async function persistPhase(
   await dependencies.files.writeJournal(serializeTransactionJournal(journal));
 }
 
-export async function applyModelConfiguration(
+export async function applyHostSettings(
   dependencies: ModelConfigDependencies,
-  input: ApplyModelConfigurationInput,
-): Promise<Pick<ModelSelection, "primaryModelId" | "provider">> {
+  change: HostSettingsChange,
+): Promise<{ readonly config: ModelProviderConfig; readonly files: HostSettingsFiles }> {
   await assertManagedState(dependencies);
-  return runUnderRecoveredLock(dependencies, async () => {
-    const parsed = parseModelProviderConfigBytes(input.configBytes);
+  return runUnderRecoveredLock(dependencies, async (holdUpdate) => {
+    await holdUpdate();
     const previousConfig = await dependencies.files.read(dependencies.paths.configPath);
     const previousEnv = await dependencies.files.read(dependencies.paths.envPath);
-    const candidateEnv = buildModelEnvironment(previousEnv, input);
-    const staged = await stagePair(dependencies, input.configBytes, candidateEnv);
+    const candidate = change.build({ config: previousConfig, env: previousEnv });
+    const parsed = parseModelProviderConfigBytes(candidate.config);
+    const staged = await stagePair(dependencies, candidate.config, candidate.env);
 
     try {
       await dependencies.preflight({
@@ -211,15 +257,16 @@ export async function applyModelConfiguration(
     const journal = createTransactionJournal(
       previousConfig,
       previousEnv,
-      input.configBytes,
-      candidateEnv,
+      candidate.config,
+      candidate.env,
+      change.services,
     );
     try {
       // A durable prepared journal precedes the first rename, closing the split-pair crash window.
       await persistPhase(dependencies, journal);
       await commitPair(dependencies, staged);
       await persistPhase(dependencies, withJournalPhase(journal, "activation_started"));
-      await dependencies.restart();
+      await dependencies.restart(change.services);
       await dependencies.health();
     } catch {
       let discardFailure: unknown;
@@ -229,7 +276,7 @@ export async function applyModelConfiguration(
         discardFailure = error;
       }
       try {
-        await recoverPendingTransaction(dependencies);
+        await recoverPendingTransaction(dependencies, holdUpdate, false);
       } catch {
         throw ambiguousFailure();
       }
@@ -248,8 +295,26 @@ export async function applyModelConfiguration(
     } catch {
       throw ambiguousFailure();
     }
-    return { primaryModelId: parsed.agent.models.primary.id, provider: parsed.provider };
+    return { config: parsed, files: candidate };
   });
+}
+
+export async function applyModelConfiguration(
+  dependencies: ModelConfigDependencies,
+  input: ApplyModelConfigurationInput,
+): Promise<Pick<ModelSelection, "primaryModelId" | "provider">> {
+  const applied = await applyHostSettings(dependencies, {
+    build: ({ config, env }) => ({
+      config:
+        typeof input.configBytes === "function" ? input.configBytes(config) : input.configBytes,
+      env: buildModelEnvironment(env, input),
+    }),
+    services: ["agent"],
+  });
+  return {
+    primaryModelId: applied.config.agent.models.primary.id,
+    provider: applied.config.provider,
+  };
 }
 
 export async function getCurrentModelSelection(
@@ -277,5 +342,29 @@ export async function getModelConfigStatus(
       ...readModelCredentialPresence(envBytes),
       selection: toModelSelection(parseModelProviderConfigBytes(configBytes)),
     };
+  });
+}
+
+export async function readHostSettings(
+  dependencies: ModelConfigDependencies,
+): Promise<HostSettingsFiles> {
+  await assertManagedState(dependencies);
+  return runUnderRecoveredLock(dependencies, async () => {
+    const [config, env] = await Promise.all([
+      dependencies.files.read(dependencies.paths.configPath),
+      dependencies.files.read(dependencies.paths.envPath),
+    ]);
+    return { config, env };
+  });
+}
+
+export async function runExclusively<T>(
+  dependencies: ModelConfigDependencies,
+  operation: () => Promise<T>,
+): Promise<T> {
+  await assertManagedState(dependencies);
+  return runUnderRecoveredLock(dependencies, async (holdUpdate) => {
+    await holdUpdate();
+    return await operation();
   });
 }

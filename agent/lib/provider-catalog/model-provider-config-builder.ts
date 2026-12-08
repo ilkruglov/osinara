@@ -3,10 +3,14 @@
  *
  * Exports:
  * - `buildModelProviderConfig`: converts one selected catalog model into validated schema v4.
+ * - `offersEffort`: whether the catalog offers a model at one Responses effort.
  *
  * Key constructs:
  * - Canonical structural reasoning comparison independent of object identity and key order.
- * - DeepSeek Chat Completions endpoint and reasoning mapping (the only provider since 2 October 2026).
+ * - The native DeepSeek Responses endpoint and effort (the only provider since 2 October 2026; the
+ *   installer wrote Chat Completions until plan 2026-12-06-installer-and-commands, and documents and
+ *   pictures returned by tools need Responses).
+ * - The silent memory review at effort low, as on the owner's server, when the model offers low.
  * - Fail-fast validation of model limits and required agent capabilities.
  */
 import {
@@ -84,9 +88,9 @@ function validateInstallerReadyModel(model: ProviderCatalogModel): void {
   for (const option of model.reasoningOptions) canonicalReasoning(option);
 }
 
-/** The installer builds DeepSeek over Chat Completions; contradictory catalog metadata is refused. */
+/** The installer builds DeepSeek over Responses; contradictory catalog metadata is refused. */
 function requireProviderProtocol(providerId: ProviderId, modelProtocol: ProviderProtocol): void {
-  if (modelProtocol !== "openai-chat-completions") {
+  if (modelProtocol !== "deepseek-responses") {
     throw new AppError(
       "AGENT_PROVIDER_CONFIG_PROTOCOL_INVALID",
       `Протокол модели не соответствует поставщику ${providerId}`,
@@ -119,16 +123,23 @@ function requireReasoningSelection(
   return selected;
 }
 
-function openAiReasoning(
-  reasoning: ReasoningSelection | null,
-): Extract<AgentModelTransport, { protocol: "openai-chat-completions" }>["reasoning"] {
-  if (reasoning === null) return null;
-  if (reasoning.type === "none") return { format: "deepseek", type: "none" };
-  if (reasoning.type === "effort")
-    return { effort: reasoning.effort, format: "deepseek", type: "effort" };
+type ResponsesEffort = Extract<
+  AgentModelTransport,
+  { protocol: "deepseek-responses" }
+>["reasoning"]["effort"];
+
+/** Responses takes none, low, high or max; a model without a reasoning control runs without it. */
+function responsesEffort(reasoning: ReasoningSelection | null): ResponsesEffort {
+  if (reasoning === null || reasoning.type === "none") return "none";
+  if (
+    reasoning.type === "effort" &&
+    (reasoning.effort === "low" || reasoning.effort === "high" || reasoning.effort === "max")
+  ) {
+    return reasoning.effort;
+  }
   throw new AppError(
     "AGENT_PROVIDER_CONFIG_REASONING_UNSUPPORTED",
-    "Выбранный вариант рассуждений не поддерживается протоколом OpenAI",
+    "Выбранный вариант рассуждений не поддерживается протоколом DeepSeek Responses",
   );
 }
 
@@ -136,10 +147,21 @@ function openAiReasoning(
 function buildTransport(reasoning: ReasoningSelection | null): AgentModelTransport {
   return {
     baseUrl: "https://api.deepseek.com",
-    protocol: "openai-chat-completions",
-    providerName: "deepseek",
-    reasoning: openAiReasoning(reasoning),
+    protocol: "deepseek-responses",
+    reasoning: { effort: responsesEffort(reasoning) },
   };
+}
+
+/** "none" is offered only by an explicit option to switch reasoning off. */
+export function offersEffort(
+  model: { readonly reasoningOptions: readonly ReasoningSelection[] },
+  effort: ResponsesEffort,
+): boolean {
+  return model.reasoningOptions.some((option) =>
+    effort === "none"
+      ? option.type === "none"
+      : option.type === "effort" && option.effort === effort,
+  );
 }
 
 /** Converts catalog metadata to schema v4 and proves the result with the canonical parser. */
@@ -156,6 +178,8 @@ export function buildModelProviderConfig(
     contextWindowTokens: model.contextWindowTokens as number,
     id: model.id,
     maxOutputTokens: model.maxOutputTokens as number,
+    // Effort low halves the review's output at the same quality (31 batches, 3 October 2026).
+    ...(offersEffort(model, "low") ? { memoryReviewReasoningEffort: "low" as const } : {}),
   };
 
   // Vision intentionally reuses the selected primary model; no second implicit model is invented.

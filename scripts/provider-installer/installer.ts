@@ -10,7 +10,8 @@ import { createHash } from "node:crypto";
 import { discoverPublicIpv4, normalizeSslipHostname, validateCustomHostname } from "./address.ts";
 import {
   ADDRESS_MODE_OPTIONS,
-  MODEL_PROVIDER_OPTIONS,
+  confirmModelWithoutImages,
+  MODEL_PROVIDER,
   buildOwnerBootstrapOutput,
   generateInternalSecrets,
   requireCredential,
@@ -25,6 +26,8 @@ import type {
   ReleaseAssets,
 } from "./contracts.ts";
 import { InstallerError } from "./errors.ts";
+import { askFeatureChanges } from "./features-dialog.ts";
+import { readHostFeatureState } from "./host-features.ts";
 import {
   decodeReasoningSelection,
   encodeReasoningSelection,
@@ -109,7 +112,7 @@ function requireModelCatalog(models: readonly NormalizedModel[]): readonly Norma
       model.id.trim().length > 0 &&
       typeof model.displayName === "string" &&
       model.displayName.trim().length > 0 &&
-      (model.protocol === "anthropic-messages" || model.protocol === "openai-chat-completions") &&
+      model.protocol === "deepseek-responses" &&
       reasoningOptionsValid &&
       new Set(reasoningOptionIds).size === reasoningOptionIds.length &&
       defaultReasoningValid;
@@ -195,9 +198,16 @@ function requireExecutionResult(value: unknown): InstallationExecutionResult {
       "Executor не вернул обязательные данные первичной привязки владельца",
     );
   }
+  if (!("commandUpdatesItself" in value) || typeof value.commandUpdatesItself !== "boolean") {
+    throw new InstallerError(
+      "OSINARA_INSTALL_COMMAND_LAYOUT_UNKNOWN",
+      "Исполнитель не сообщил, перенесена ли команда osinara в /opt/osinara/bin",
+    );
+  }
   return {
     bootstrapCode: value.bootstrapCode,
     bootstrapExpiresAt: value.bootstrapExpiresAt,
+    commandUpdatesItself: value.commandUpdatesItself,
   };
 }
 
@@ -217,10 +227,8 @@ export async function runInteractiveInstaller(
           publicIpv4,
           dependencies.resolveIpv4,
         );
-  const provider = await dependencies.prompts.select(
-    "Выберите поставщика модели",
-    MODEL_PROVIDER_OPTIONS,
-  );
+  // DeepSeek is the only chat model provider since 2 October 2026; nothing to choose.
+  const provider = MODEL_PROVIDER;
 
   // One immutable release supports every provider; it is never selected from provider input.
   const assets = requireVerifiedAssets(await dependencies.resolveReleaseAssets());
@@ -237,6 +245,11 @@ export async function runInteractiveInstaller(
   );
   const models = requireModelCatalog(await dependencies.listModels(provider, modelApiKey));
   const model = await selectModel(models, dependencies);
+  await confirmModelWithoutImages(
+    model,
+    dependencies.prompts,
+    "OSINARA_INSTALL_MODEL_WITHOUT_IMAGES_DECLINED",
+  );
   const { reasoning, selection: reasoningSelection } = await selectReasoning(model, dependencies);
 
   // A real provider request must pass before any generated secret or host mutation reaches the executor.
@@ -248,12 +261,21 @@ export async function runInteractiveInstaller(
     ? requireCredential(await dependencies.prompts.secret("Введите Groq API key"), "Groq API key")
     : null;
   if (groqApiKey !== null) await dependencies.validateGroq(groqApiKey);
+  // Optional features are asked before the host changes: a refused key stops a clean install.
+  const features = await askFeatureChanges(readHostFeatureState(Buffer.alloc(0)), {
+    prompts: dependencies.prompts,
+    publicBaseUrl: `https://${hostname}`,
+    scope: "installer",
+    validateFalKey: dependencies.validateFalKey,
+  });
 
   const execution = requireExecutionResult(
     await dependencies.executeInstallation({
       assets,
+      features,
       groqApiKey,
       hostname,
+      integrationTokenEncryptionKey: dependencies.generateEncryptionKey(),
       internalSecrets: generateInternalSecrets(dependencies.generateSecret),
       modelApiKey,
       model,
@@ -281,11 +303,18 @@ export async function runInteractiveInstaller(
   return {
     address: `https://${hostname}`,
     botUsername: telegramBot.username,
+    commandUpdatesItself: execution.commandUpdatesItself,
     model,
     ownerBootstrap,
     provider,
     reasoning,
     reasoningSelection,
     releaseVersion: assets.version,
+    ...(execution.commandUpdatesItself
+      ? {}
+      : {
+          warning:
+            "Команда osinara осталась в /usr/local/bin и не будет обновляться вместе с Мией; установка при этом завершена",
+        }),
   };
 }

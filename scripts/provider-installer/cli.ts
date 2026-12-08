@@ -6,12 +6,14 @@
  * - `runCli`: routes commands to injected adapters and maps failures to process exit codes.
  * - `unavailableOperation`: explicit fail-closed adapter for release wiring not yet shipped.
  */
+import { ModelConfigError } from "../model-config/errors.ts";
 import { InstallerError, isInstallerError } from "./errors.ts";
 
 export const CLI_COMMANDS = [
   "install",
   "status",
   "config",
+  "features",
   "doctor",
   "logs",
   "restart",
@@ -28,15 +30,16 @@ export interface CliDependencies {
 }
 
 const HELP = [
-  "Мия: установка и обслуживание",
+  "Мия: установка и обслуживание (все команды от root)",
   "Использование:",
-  "  osinara install",
-  "  osinara status",
-  "  osinara config",
-  "  osinara doctor",
-  "  osinara logs",
-  "  osinara restart",
-  "  osinara owner-bootstrap",
+  "  osinara install          первичная установка на чистый сервер",
+  "  osinara status           версия, адрес, модель и здоровье сайта",
+  "  osinara doctor           права файлов, конфиги Compose, здоровье, версии команды и релиза",
+  "  osinara logs [N]         последние N строк логов каждого сервиса, от 1 до 200, по умолчанию 100",
+  "  osinara restart          пересоздать контейнеры и проверить здоровье",
+  "  osinara config           модель, глубина рассуждения, ключи DeepSeek и Groq",
+  "  osinara features         картинки, Google, Browserless, виджеты, карточки собеседников",
+  "  osinara owner-bootstrap  новая ссылка владельца, пока владельца нет",
 ].join("\n");
 
 function isCliCommand(value: string): value is CliCommand {
@@ -74,12 +77,14 @@ export async function runCli(
     dependencies.writeOutput(JSON.stringify(result));
     return 0;
   } catch (error) {
-    if (isInstallerError(error)) {
+    // Both carry a stable code and a message written for the person, never a secret.
+    if (isInstallerError(error) || error instanceof ModelConfigError) {
       dependencies.writeError(error.message);
       return 1;
     }
+    // Anything else may quote a path, a command line or a key: only the fact is said.
     dependencies.writeError(
-      "OSINARA_CLI_OPERATION_FAILED: Операция завершилась непредвиденной ошибкой. Проверьте системный журнал",
+      "OSINARA_CLI_UNEXPECTED_ERROR: Операция завершилась непредвиденной ошибкой; подробности не выводятся, чтобы не показать секреты. Проверьте osinara doctor",
     );
     return 1;
   }

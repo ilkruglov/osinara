@@ -24,7 +24,7 @@ const model: NormalizedModel = {
   displayName: "DeepSeek Reasoner",
   id: "deepseek-reasoner",
   maxOutputTokens: 16_000,
-  protocol: "openai-chat-completions",
+  protocol: "deepseek-responses",
   reasoningOptions: [{ effort: "high", type: "effort" }],
   supportsImageInput: false,
   supportsTools: true,
@@ -37,8 +37,10 @@ function input(overrides: Partial<InstallationExecutionInput> = {}): Installatio
       archiveSha256: createHash("sha256").update(archive).digest("hex"),
       version: "0.15.3",
     },
+    features: {},
     groqApiKey: null,
     hostname: "8-8-8-8.sslip.io",
+    integrationTokenEncryptionKey: "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
     internalSecrets: {
       agentInternalToken: "internal_token_abcdefghijklmnopqrstuvwxyz",
       appDatabasePassword: "app_database_secret_abcdefghijklmnopqrstuvwxyz",
@@ -78,6 +80,7 @@ function operations(events: string[]): HostInstallationOperations {
     markMigrationStarted: event("migration-marker"),
     preflight: event("preflight"),
     pullImages: event("pull"),
+    relocateCommand: event("relocateCommand"),
     rollbackPreparedState: event("rollback"),
     stage: event("stage"),
     startApplication: event("application"),
@@ -96,6 +99,7 @@ describe("createHostInstallationExecutor", () => {
     await expect(executeInstallation(input())).resolves.toEqual({
       bootstrapCode: "bootstrap_secret-123",
       bootstrapExpiresAt: "2026-08-13T12:15:00.000Z",
+      commandUpdatesItself: true,
     });
 
     expect(events).toEqual([
@@ -113,6 +117,7 @@ describe("createHostInstallationExecutor", () => {
       "bootstrap",
       "webhook",
       "commit",
+      "relocateCommand",
       "unlock",
     ]);
     const staged = vi.mocked(ops.stage).mock.calls[0]?.[0];
@@ -258,5 +263,78 @@ describe("createHostInstallationExecutor", () => {
     expect(vi.mocked(ops.stage).mock.calls[0]?.[0].environmentBytes.toString("utf8")).toContain(
       "MODEL_API_KEY='key$LITERAL'\n",
     );
+  });
+
+  it("writes the optional features chosen at install and always the Google encryption key", async () => {
+    const events: string[] = [];
+    const ops = operations(events);
+
+    await createHostInstallationExecutor(ops)(
+      input({
+        features: {
+          browserless: "browserless-token",
+          google: { clientId: "id.apps.googleusercontent.com", clientSecret: "GOCSPX-secret" },
+          images: { key: "fal:key", model: "seedream-5.5" },
+        },
+      }),
+    );
+
+    const environment = vi.mocked(ops.stage).mock.calls[0]?.[0].environmentBytes.toString("utf8");
+    expect(environment).toContain("FAL_KEY='fal:key'\n");
+    expect(environment).toContain("FAL_IMAGE_MODEL='seedream-5.5'\n");
+    expect(environment).toContain("GOOGLE_OAUTH_CLIENT_ID='id.apps.googleusercontent.com'\n");
+    expect(environment).toContain("GOOGLE_OAUTH_CLIENT_SECRET='GOCSPX-secret'\n");
+    expect(environment).toContain("BROWSERLESS_API_KEY='browserless-token'\n");
+    expect(environment).toContain(
+      "INTEGRATION_TOKEN_ENCRYPTION_KEY='MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY='\n",
+    );
+  });
+
+  it("writes no feature keys the owner did not choose", async () => {
+    const events: string[] = [];
+    const ops = operations(events);
+
+    await createHostInstallationExecutor(ops)(input());
+
+    const environment = vi.mocked(ops.stage).mock.calls[0]?.[0].environmentBytes.toString("utf8");
+    expect(environment).not.toMatch(/FAL_KEY|GOOGLE_OAUTH|BROWSERLESS/u);
+  });
+
+  it("moves the command under the managed tree as the last step of a successful install", async () => {
+    const events: string[] = [];
+    const ops = operations(events);
+
+    await createHostInstallationExecutor(ops)(input());
+
+    expect(events.indexOf("relocateCommand")).toBe(events.indexOf("commit") + 1);
+    await expect(createHostInstallationExecutor(operations([]))(input())).resolves.toMatchObject({
+      commandUpdatesItself: true,
+    });
+  });
+
+  it("keeps a successful install when moving the command fails", async () => {
+    const events: string[] = [];
+    const ops = {
+      ...operations(events),
+      relocateCommand: vi.fn().mockRejectedValue(new Error("EXDEV")),
+    };
+
+    await expect(createHostInstallationExecutor(ops)(input())).resolves.toMatchObject({
+      bootstrapCode: expect.any(String) as unknown,
+      commandUpdatesItself: false,
+    });
+  });
+
+  it("writes the native DeepSeek Responses protocol into the model config it stages", async () => {
+    const ops = operations([]);
+
+    await createHostInstallationExecutor(ops)(input());
+
+    const staged = vi.mocked(ops.stage).mock.calls[0]?.[0];
+    expect(JSON.parse(staged!.modelConfigBytes.toString("utf8")).agent.transport).toEqual({
+      baseUrl: "https://api.deepseek.com",
+      protocol: "deepseek-responses",
+      reasoning: { effort: "high" },
+    });
   });
 });

@@ -61,6 +61,33 @@ export interface GoogleOAuthEnvironment {
   redirectUri: string;
 }
 
+function invalidPublicUrl(message: string): AppError {
+  return new AppError("AGENT_GOOGLE_PUBLIC_URL_INVALID", message);
+}
+
+/**
+ * The OAuth return address on the server's public address: one check for the agent and for
+ * `osinara features`, which shows it to the owner (plan 2026-12-06-installer-and-commands).
+ */
+export function googleOAuthRedirectUri(publicBaseUrl: string): string {
+  let base: URL;
+  try {
+    base = new URL(publicBaseUrl);
+  } catch {
+    throw invalidPublicUrl("Публичный адрес подключения Google не является адресом");
+  }
+  // Public callbacks require HTTPS, with a narrow localhost exception for integration tests.
+  const localHttp = base.protocol === "http:" && ["127.0.0.1", "localhost"].includes(base.hostname);
+  if (base.protocol !== "https:" && !localHttp) {
+    throw invalidPublicUrl("Публичный адрес подключения Google должен использовать HTTPS");
+  }
+  // Only the origin and "/" may remain: `href` keeps an empty "?" or "#" that `search` and `hash` hide.
+  if (base.href !== `${base.origin}/`) {
+    throw invalidPublicUrl("Публичный адрес подключения Google настроен некорректно");
+  }
+  return new URL(GOOGLE_OAUTH_CALLBACK_PATH, base).toString();
+}
+
 export function requireGoogleOAuthEnvironment(): GoogleOAuthEnvironment {
   const parsed = environmentSchema.safeParse(process.env);
   if (!parsed.success) {
@@ -72,28 +99,12 @@ export function requireGoogleOAuthEnvironment(): GoogleOAuthEnvironment {
     );
   }
 
-  // Public callbacks require HTTPS, with a narrow localhost exception for integration tests.
-  const publicBaseUrl = new URL(parsed.data.PUBLIC_BASE_URL);
-  const localHttp =
-    publicBaseUrl.protocol === "http:" &&
-    ["127.0.0.1", "localhost"].includes(publicBaseUrl.hostname);
-  if (publicBaseUrl.protocol !== "https:" && !localHttp) {
-    throw new AppError(
-      "AGENT_GOOGLE_PUBLIC_URL_INVALID",
-      "Публичный адрес подключения Google должен использовать HTTPS",
-    );
-  }
-  if (publicBaseUrl.pathname !== "/" || publicBaseUrl.search || publicBaseUrl.hash) {
-    throw new AppError(
-      "AGENT_GOOGLE_PUBLIC_URL_INVALID",
-      "Публичный адрес подключения Google настроен некорректно",
-    );
-  }
+  const redirectUri = googleOAuthRedirectUri(parsed.data.PUBLIC_BASE_URL);
   requireGoogleTokenEncryptionKey(parsed.data.INTEGRATION_TOKEN_ENCRYPTION_KEY);
   return {
     clientId: parsed.data.GOOGLE_OAUTH_CLIENT_ID,
     clientSecret: parsed.data.GOOGLE_OAUTH_CLIENT_SECRET,
     encryptionKey: parsed.data.INTEGRATION_TOKEN_ENCRYPTION_KEY,
-    redirectUri: new URL(GOOGLE_OAUTH_CALLBACK_PATH, publicBaseUrl).toString(),
+    redirectUri,
   };
 }

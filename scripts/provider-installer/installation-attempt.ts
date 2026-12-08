@@ -41,7 +41,8 @@ async function requirePhysicalRootDirectory(
     metadata.isSymbolicLink() ||
     metadata.uid !== 0 ||
     metadata.gid !== 0 ||
-    (metadata.mode & 0o777) !== mode ||
+    // 0o7777 keeps setgid: the installer sets these modes with chmod, which clears an inherited one.
+    (metadata.mode & 0o7777) !== mode ||
     (await filesystem.realpath(path)) !== path
   ) {
     throw new InstallerError(

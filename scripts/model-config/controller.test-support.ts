@@ -5,7 +5,8 @@
  * - `paths`, `validConfig`, `previousConfig`, and `previousEnv`: exact transaction fixtures.
  * - `transactionJournalBytes`: persisted crash-state fixture with valid checksums.
  * - `MemoryFileStore`: deterministic file, journal, and lock test double.
- * - `createDependencies`: controller dependencies with injectable activation operations.
+ * - `createDependencies`: controller dependencies with injectable activation operations; the update
+ *   lock is free unless a test says otherwise.
  */
 import { createHash } from "node:crypto";
 
@@ -69,7 +70,7 @@ export const previousConfig = Buffer.from(
 );
 
 export const previousEnv = Buffer.from(
-  "DATABASE_URL=postgres://local\r\nMODEL_API_KEY=old-key\r\nBINARY=\xff\r\n",
+  "DATABASE_URL=postgres://local\r\nMODEL_API_KEY=old-key\r\nBINARY='\xff'\r\n",
   "latin1",
 );
 
@@ -82,14 +83,17 @@ function encodedJournalBytes(bytes: Buffer): { readonly base64: string; readonly
   };
 }
 
+/** Without `services` the journal is the one a binary before 6 December 2026 wrote (version 1). */
 export function transactionJournalBytes(
   phase: TestJournalPhase,
   candidateEnv = Buffer.from("MODEL_API_KEY='new-model-key'\n"),
+  services?: readonly string[],
+  candidateConfig: Buffer = validConfig,
 ): Buffer {
   return Buffer.from(
     JSON.stringify({
       candidate: {
-        config: encodedJournalBytes(validConfig),
+        config: encodedJournalBytes(candidateConfig),
         env: encodedJournalBytes(candidateEnv),
       },
       phase,
@@ -97,7 +101,7 @@ export function transactionJournalBytes(
         config: encodedJournalBytes(previousConfig),
         env: encodedJournalBytes(previousEnv),
       },
-      schemaVersion: 1,
+      ...(services === undefined ? { schemaVersion: 1 } : { schemaVersion: 2, services }),
     }),
   );
 }
@@ -111,10 +115,12 @@ export class MemoryFileStore implements ModelConfigFileStore {
   public locked = false;
   public releaseError: Error | undefined;
   public removeJournalError: Error | undefined;
+  /** Fails the next commit of this destination once, as a rename that fails midway through a pair. */
+  public commitError: { readonly error: Error; readonly path: string } | undefined;
   private stageSequence = 0;
 
-  public async assertManagedFile(path: string, mode: number): Promise<void> {
-    this.operations.push(`assert:${path}:${mode.toString(8)}`);
+  public async assertManagedFile(path: string, modes: readonly number[]): Promise<void> {
+    this.operations.push(`assert:${path}:${modes.map((mode) => mode.toString(8)).join("|")}`);
     if (!this.files.has(path)) throw new Error(`missing managed file: ${path}`);
   }
 
@@ -130,6 +136,11 @@ export class MemoryFileStore implements ModelConfigFileStore {
   }
 
   public async commit(staged: StagedFile): Promise<void> {
+    if (this.commitError?.path === staged.destinationPath) {
+      const { error } = this.commitError;
+      this.commitError = undefined;
+      throw error;
+    }
     const bytes = this.files.get(staged.temporaryPath);
     if (!bytes) throw new Error("missing staged file");
     this.files.set(staged.destinationPath, bytes);
@@ -178,6 +189,7 @@ export function createDependencies(overrides: Partial<ModelConfigDependencies> =
   const files = new MemoryFileStore();
   const dependencies: ModelConfigDependencies = {
     assertRoot: vi.fn().mockResolvedValue(undefined),
+    excludeUpdate: vi.fn().mockResolvedValue(async () => {}),
     files,
     health: vi.fn().mockResolvedValue(undefined),
     paths,

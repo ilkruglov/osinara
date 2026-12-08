@@ -35,15 +35,8 @@ export function expectedTelegramWebhookUrl(publicBaseUrl: string | undefined): s
   } catch {
     return null;
   }
-  if (
-    url.protocol !== "https:" ||
-    url.pathname !== "/" ||
-    url.search !== "" ||
-    url.hash !== "" ||
-    url.username !== "" ||
-    url.password !== ""
-  )
-    return null;
+  // Only the origin and "/" may remain: `href` keeps an empty "?" or "#" that `search` and `hash` hide.
+  if (url.protocol !== "https:" || url.href !== `${url.origin}/`) return null;
   return telegramWebhookUrl(url.origin);
 }
 
@@ -54,7 +47,12 @@ function canonical(value: string): string | null {
   } catch {
     return null;
   }
-  if (url.search !== "" || url.hash !== "" || url.username !== "" || url.password !== "")
+  if (
+    url.href.includes("?") ||
+    url.href.includes("#") ||
+    url.username !== "" ||
+    url.password !== ""
+  )
     return null;
   return `${url.origin}${url.pathname.replace(/\/+$/u, "")}`;
 }

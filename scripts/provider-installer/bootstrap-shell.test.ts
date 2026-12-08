@@ -6,9 +6,15 @@
  * - Checksum-verified CLI persistence before the primary install command starts.
  * - Persistent CLI retention when the primary install command fails.
  * - Source contract excludes repository cloning and local npm builds.
+ * - A finished install (the command a link to a present /opt/osinara/bin/osinara) is refused before
+ *   the download and before `install`; a dangling link, or one to another present file, is replaced
+ *   as before (second review round of plan 2026-12-06-installer-and-commands).
+ *
+ * Every run uses a copy of the script whose host paths point into a test directory with a space in
+ * its name, so neither the machine's own `osinara` nor an unquoted path changes the result.
  */
 import { createHash } from "node:crypto";
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -17,6 +23,31 @@ import { afterEach, describe, expect, it } from "vitest";
 
 const bootstrapPath = resolve("scripts/provider-installer/bootstrap.sh");
 const temporaryDirectories: string[] = [];
+
+function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+/** A test directory and bootstrap.sh copied into it, its host paths moved there too. */
+async function isolatedBootstrap() {
+  const directory = await mkdtemp(join(tmpdir(), "osinara bootstrap-"));
+  temporaryDirectories.push(directory);
+  await mkdir(join(directory, "usr-local-bin"));
+  await mkdir(join(directory, "opt-bin"));
+  const paths = {
+    command: join(directory, "usr-local-bin", "osinara"),
+    directory,
+    managed: join(directory, "opt-bin", "osinara"),
+    script: join(directory, "bootstrap.sh"),
+  };
+  await writeFile(
+    paths.script,
+    (await readFile(bootstrapPath, "utf8"))
+      .replaceAll("/usr/local/bin/osinara", shellQuote(paths.command))
+      .replaceAll("/opt/osinara/bin/osinara", shellQuote(paths.managed)),
+  );
+  return paths;
+}
 
 afterEach(async () => {
   await Promise.all(temporaryDirectories.splice(0).map((path) => rm(path, { recursive: true })));
@@ -30,11 +61,10 @@ describe("provider installer shell bootstrap", () => {
   });
 
   it("persists the checksum-verified CLI before executing its install command", async () => {
-    const directory = await mkdtemp(join(tmpdir(), "osinara-bootstrap-test-"));
-    temporaryDirectories.push(directory);
+    const { command, directory, script } = await isolatedBootstrap();
     const assetPath = join(directory, "asset");
     const fakeBin = join(directory, "bin");
-    await import("node:fs/promises").then(({ mkdir }) => mkdir(fakeBin));
+    await mkdir(fakeBin);
     const asset =
       '#!/bin/sh\nprintf \'asset:%s\\n\' "$*" >> "$TEST_EVENTS"\nprintf \'asset:%s\\n\' "$*"\n';
     await writeFile(assetPath, asset);
@@ -62,7 +92,7 @@ describe("provider installer shell bootstrap", () => {
     const result = spawnSync(
       "bash",
       [
-        bootstrapPath,
+        script,
         "https://github.com/ilkruglov/osinara/releases/download/v0.15.2/osinara-linux-x64",
         checksum,
       ],
@@ -79,19 +109,20 @@ describe("provider installer shell bootstrap", () => {
 
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toBe("asset:install\n");
-    expect((await readFile(eventsPath, "utf8")).split("\n").filter(Boolean)).toEqual([
-      expect.stringMatching(/^persist:.*\/usr\/local\/bin\/osinara$/u),
+    const events = (await readFile(eventsPath, "utf8")).split("\n").filter(Boolean);
+    expect(events).toEqual([
+      expect.stringMatching(/^persist:-o root -g root -m 0755 /u),
       "asset:install",
     ]);
+    expect(events[0]?.endsWith(` ${command}`), events[0]).toBe(true);
   });
 
   it("does not remove the persistent CLI when the primary install command fails", async () => {
-    const directory = await mkdtemp(join(tmpdir(), "osinara-bootstrap-test-"));
-    temporaryDirectories.push(directory);
+    const { directory, script } = await isolatedBootstrap();
     const assetPath = join(directory, "asset");
     const fakeBin = join(directory, "bin");
     const persistedMarker = join(directory, "persisted-cli");
-    await import("node:fs/promises").then(({ mkdir }) => mkdir(fakeBin));
+    await mkdir(fakeBin);
     const asset = '#!/bin/sh\ntest -f "$TEST_PERSISTED_MARKER" || exit 99\nexit 73\n';
     await writeFile(assetPath, asset);
     await chmod(assetPath, 0o755);
@@ -114,7 +145,7 @@ describe("provider installer shell bootstrap", () => {
     const result = spawnSync(
       "bash",
       [
-        bootstrapPath,
+        script,
         "https://github.com/ilkruglov/osinara/releases/download/v0.15.2/osinara-linux-x64",
         checksum,
       ],
@@ -134,11 +165,10 @@ describe("provider installer shell bootstrap", () => {
   });
 
   it("rejects a downloaded asset whose checksum does not match", async () => {
-    const directory = await mkdtemp(join(tmpdir(), "osinara-bootstrap-test-"));
-    temporaryDirectories.push(directory);
+    const { directory, script } = await isolatedBootstrap();
     const assetPath = join(directory, "asset");
     const fakeBin = join(directory, "bin");
-    await import("node:fs/promises").then(({ mkdir }) => mkdir(fakeBin));
+    await mkdir(fakeBin);
     await writeFile(assetPath, "#!/bin/sh\nexit 0\n");
     const fakeCurl = join(fakeBin, "curl");
     await writeFile(
@@ -150,7 +180,7 @@ describe("provider installer shell bootstrap", () => {
     const result = spawnSync(
       "bash",
       [
-        bootstrapPath,
+        script,
         "https://github.com/ilkruglov/osinara/releases/download/v0.15.2/osinara-linux-x64",
         "0".repeat(64),
       ],
@@ -178,5 +208,51 @@ describe("provider installer shell bootstrap", () => {
     expect(source.indexOf("/usr/local/bin/osinara")).toBeLessThan(
       source.indexOf('"$temporary_asset" install'),
     );
+  });
+
+  it.each([
+    ["a link to the present managed binary", "managed", true],
+    ["a dangling managed link", "dangling", false],
+    ["a link to another present file", "foreign", false],
+  ] as const)("on %s refuses: %s", async (_case, link, refuses) => {
+    const { command, directory, managed, script } = await isolatedBootstrap();
+    if (link !== "dangling") await writeFile(managed, "installed");
+    const elsewhere = join(directory, "elsewhere");
+    await writeFile(elsewhere, "another binary");
+    await symlink(link === "foreign" ? elsewhere : managed, command);
+    const fakeBin = join(directory, "bin");
+    await mkdir(fakeBin);
+    const events = join(directory, "events");
+    for (const [name, body] of [
+      ["curl", 'printf "curl\\n" >> "$TEST_EVENTS"; exit 22'],
+      ["id", "printf '0\\n'"],
+      ["install", 'printf "install\\n" >> "$TEST_EVENTS"'],
+    ]) {
+      await writeFile(join(fakeBin, name), `#!/bin/sh\n${body}\n`);
+      await chmod(join(fakeBin, name), 0o755);
+    }
+
+    const result = spawnSync(
+      "bash",
+      [
+        script,
+        "https://github.com/ilkruglov/osinara/releases/download/v0.15.2/osinara-linux-x64",
+        "a".repeat(64),
+      ],
+      {
+        encoding: "utf8",
+        env: { ...process.env, PATH: `${fakeBin}:${process.env.PATH}`, TEST_EVENTS: events },
+      },
+    );
+    const calls = await readFile(events, "utf8").catch(() => "");
+
+    if (refuses) {
+      expect(result.status).toBe(73);
+      expect(result.stderr).toContain("OSINARA_BOOTSTRAP_ALREADY_INSTALLED");
+      expect(calls).toBe("");
+    } else {
+      expect(result.stderr).not.toContain("OSINARA_BOOTSTRAP_ALREADY_INSTALLED");
+      expect(calls).toContain("curl");
+    }
   });
 });

@@ -97,7 +97,8 @@ function reasoningSelections(
 ): ReasoningSelection[] {
   const selections = (model.reasoning_options ?? []).flatMap((option) => {
     if (option.type === "toggle") return toggleSelections(providerId, protocol);
-    if (option.type === "effort" && protocol === "openai-chat-completions") {
+    // Responses and Chat Completions in DeepSeek's format take the same efforts.
+    if (option.type === "effort" && protocol !== "anthropic-messages") {
       return effortSelections(option.values);
     }
     return [];

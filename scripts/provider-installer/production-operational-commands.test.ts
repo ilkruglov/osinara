@@ -4,17 +4,32 @@
  * Constructs covered:
  * - `assertOperationalHost`: root/Linux fail-fast contract.
  * - `requireExactHealthyResponse`: redirect rejection and exact final URL validation.
+ * - `managedFileModeAllowed`: 0644 or 0600 for public configuration, exactly 0600 for secrets; a
+ *   setuid, setgid or sticky bit is never the plain mode.
  */
 import { describe, expect, it, vi } from "vitest";
 
 import {
   assertOperationalHost,
+  managedFileModeAllowed,
   requireExactHealthyResponse,
 } from "./production-operational-commands.js";
 
 const HEALTH_URL = "https://bot.example.com/eve/v1/health";
 
 describe("production operational boundary", () => {
+  it.each([
+    [0o100644, 0o644, true],
+    [0o100600, 0o644, true],
+    [0o100600, 0o600, true],
+    [0o100644, 0o600, false],
+    [0o100664, 0o644, false],
+    [0o104644, 0o644, false],
+    [0o104600, 0o600, false],
+  ])("judges file mode %o against the required %o: %s", (actual, required, allowed) => {
+    expect(managedFileModeAllowed(actual, required)).toBe(allowed);
+  });
+
   it.each([
     { gid: 0, platform: "linux", uid: 1000 },
     { gid: 1000, platform: "linux", uid: 0 },

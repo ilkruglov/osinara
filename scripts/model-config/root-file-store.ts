@@ -6,13 +6,13 @@
  * - `RootModelConfigFileStoreSecurity`: explicit ownership dependency; production defaults to root.
  */
 import { randomBytes } from "node:crypto";
-import { spawn } from "node:child_process";
 import { constants } from "node:fs";
 import { lstat, open, realpath, rename, rm } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 
 import type { ModelConfigFileStore, ModelConfigPaths, StagedFile } from "./contracts.js";
 import { modelConfigError } from "./errors.js";
+import { holdKernelLock } from "./kernel-lock.js";
 
 const ROOT_UID = 0;
 const ROOT_GID = 0;
@@ -20,14 +20,6 @@ const LOCK_MODE = 0o600;
 const JOURNAL_MODE = 0o600;
 const GROUP_OR_WORLD_WRITE_MASK = 0o022;
 const PID_PATTERN = /^[1-9][0-9]*\n$/u;
-const FLOCK_PATH = "/usr/bin/flock";
-const SHELL_PATH = "/bin/sh";
-const LOCK_FILE_DESCRIPTOR = 3;
-const LOCK_FILE_DESCRIPTOR_PATH = `/proc/self/fd/${LOCK_FILE_DESCRIPTOR}`;
-const LOCK_CHILD_SOURCE = `
-printf 'locked\\n'
-IFS= read -r _ || true
-`;
 
 export interface RootModelConfigFileStoreSecurity {
   readonly gid: number;
@@ -39,8 +31,9 @@ const ROOT_SECURITY: RootModelConfigFileStoreSecurity = Object.freeze({
   uid: ROOT_UID,
 });
 
+/** The permission bits with setuid, setgid and sticky, so that `04600` is not taken for `0600`. */
 function exactMode(mode: number): number {
-  return mode & 0o777;
+  return mode & 0o7777;
 }
 
 export class RootModelConfigFileStore implements ModelConfigFileStore {
@@ -144,87 +137,25 @@ export class RootModelConfigFileStore implements ModelConfigFileStore {
     return existing;
   }
 
-  private async holdKernelLock(handle: Awaited<ReturnType<typeof open>>) {
-    return new Promise<ReturnType<typeof spawn>>((resolvePromise, rejectPromise) => {
-      const child = spawn(
-        FLOCK_PATH,
-        [
-          "--exclusive",
-          "--nonblock",
-          "--no-fork",
-          LOCK_FILE_DESCRIPTOR_PATH,
-          SHELL_PATH,
-          "-c",
-          LOCK_CHILD_SOURCE,
-        ],
-        { stdio: ["pipe", "pipe", "ignore", handle.fd] },
-      );
-      let settled = false;
-      child.once("error", () => {
-        if (settled) return;
-        settled = true;
-        rejectPromise(
-          modelConfigError(
-            "OSINARA_MODEL_CONFIG_LOCK_FAILED",
-            `Не удалось запустить ${FLOCK_PATH}; установите util-linux и повторите операцию`,
-          ),
-        );
-      });
-      child.stdout?.once("data", (message: Buffer) => {
-        if (settled || message.toString("ascii") !== "locked\n") return;
-        settled = true;
-        resolvePromise(child);
-      });
-      child.once("exit", (code) => {
-        if (settled) return;
-        settled = true;
-        rejectPromise(
-          code === 1
-            ? modelConfigError(
-                "OSINARA_MODEL_CONFIG_LOCKED",
-                "Другая операция изменения конфигурации уже выполняется",
-              )
-            : modelConfigError(
-                "OSINARA_MODEL_CONFIG_LOCK_FAILED",
-                `Процесс ${FLOCK_PATH} завершился с кодом ${String(code)} до получения lock`,
-              ),
-        );
-      });
-    });
-  }
-
   public async acquireLock(): Promise<() => Promise<void>> {
     await this.assertRootDirectory(this.paths.lockPath);
     const handle = await this.openLockFile();
-    let child;
     try {
-      child = await this.holdKernelLock(handle);
-      // The holder inherited this open-file description; only it may keep the kernel lock alive.
+      // The holder inherits this open-file description; only it may keep the kernel lock alive.
+      return await holdKernelLock({
+        busy: () =>
+          modelConfigError(
+            "OSINARA_MODEL_CONFIG_LOCKED",
+            "Другая операция изменения конфигурации уже выполняется",
+          ),
+        target: handle.fd,
+      });
+    } finally {
       await handle.close();
-    } catch (error) {
-      await handle.close();
-      throw error;
     }
-    return async () => {
-      try {
-        await new Promise<void>((resolvePromise, rejectPromise) => {
-          child.once("error", rejectPromise);
-          child.once("exit", (code) => {
-            if (code === 0) resolvePromise();
-            else rejectPromise(new Error(`lock holder exited with code ${String(code)}`));
-          });
-          child.stdin?.end();
-        });
-      } catch {
-        throw modelConfigError(
-          "OSINARA_MODEL_CONFIG_LOCK_RELEASE_FAILED",
-          "Операция завершена, но kernel lock не удалось освободить; проверьте процесс-владелец lock-файла",
-        );
-      }
-    };
   }
 
-  public async assertManagedFile(path: string, mode: number): Promise<void> {
+  public async assertManagedFile(path: string, modes: readonly number[]): Promise<void> {
     this.assertDestination(path);
     await this.assertRootDirectory(path);
     const metadata = await lstat(path);
@@ -233,12 +164,12 @@ export class RootModelConfigFileStore implements ModelConfigFileStore {
       metadata.isSymbolicLink() ||
       metadata.uid !== this.security.uid ||
       metadata.gid !== this.security.gid ||
-      exactMode(metadata.mode) !== mode ||
+      !modes.includes(exactMode(metadata.mode)) ||
       (await realpath(path)) !== path
     ) {
       throw modelConfigError(
         "OSINARA_MODEL_CONFIG_FILE_SECURITY_INVALID",
-        `Файл ${path} должен быть обычным root:root файлом с правами ${mode.toString(8).padStart(4, "0")}`,
+        `Файл ${path} должен быть обычным root:root файлом с правами ${modes.map((mode) => mode.toString(8).padStart(4, "0")).join(" или ")}`,
       );
     }
   }

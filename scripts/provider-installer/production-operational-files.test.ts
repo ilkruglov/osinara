@@ -2,6 +2,7 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createProductionOperationalCommands } from "./production-operational-commands.js";
+import { runHostCommand } from "./process-runner.js";
 
 const state = vi.hoisted(() => ({ modes: new Map<string, number>(), uid: 0, symlink: false }));
 const modelConfig = readFileSync(
@@ -51,7 +52,7 @@ describe("maintenance after an update", () => {
     "accepts root-owned configuration mode %i in status and doctor",
     async (mode) => {
       for (const name of nonSecretFiles) state.modes.set(`/opt/osinara/${name}`, mode);
-      const commands = createProductionOperationalCommands();
+      const commands = createProductionOperationalCommands({ commandVersion: () => "1.0.0" });
       await expect(commands.status()).resolves.toMatchObject({
         code: "OSINARA_STATUS_OK",
         version: "1.0.0",
@@ -59,18 +60,23 @@ describe("maintenance after an update", () => {
       await expect(commands.doctor()).resolves.toMatchObject({ code: "OSINARA_DOCTOR_OK" });
     },
   );
-  it.each([0o664, 0o666, 0o755])(
-    "rejects writable or executable configuration mode %i",
+  // A setuid, setgid or sticky bit is not the plain 0644: the whole mode reaches the check.
+  it.each([0o664, 0o666, 0o755, 0o4644, 0o2644, 0o1644])(
+    "rejects writable, executable or special-bit configuration mode %i",
     async (mode) => {
       state.modes.set("/opt/osinara/osinara-deployment.json", mode);
-      await expect(createProductionOperationalCommands().status()).rejects.toMatchObject({
+      await expect(
+        createProductionOperationalCommands({ commandVersion: () => "1.0.0" }).status(),
+      ).rejects.toMatchObject({
         code: "OSINARA_OPERATION_FILE_INVALID",
       });
     },
   );
   it("still rejects a world-readable secret file", async () => {
     state.modes.set("/opt/osinara/.env", 0o644);
-    await expect(createProductionOperationalCommands().doctor()).rejects.toMatchObject({
+    await expect(
+      createProductionOperationalCommands({ commandVersion: () => "1.0.0" }).doctor(),
+    ).rejects.toMatchObject({
       code: "OSINARA_OPERATION_FILE_INVALID",
     });
   });
@@ -79,9 +85,36 @@ describe("maintenance after an update", () => {
     async (problem) => {
       if (problem === "owner") state.uid = 1000;
       else state.symlink = true;
-      await expect(createProductionOperationalCommands().status()).rejects.toMatchObject({
+      await expect(
+        createProductionOperationalCommands({ commandVersion: () => "1.0.0" }).status(),
+      ).rejects.toMatchObject({
         code: "OSINARA_OPERATION_FILE_INVALID",
       });
     },
   );
+
+  it("recreates containers only while holding the settings and update locks", async () => {
+    for (const name of nonSecretFiles) state.modes.set(`/opt/osinara/${name}`, 0o644);
+    const events: string[] = [];
+    vi.mocked(runHostCommand).mockImplementation(async () => {
+      events.push("compose");
+      return Buffer.from("");
+    });
+    const commands = createProductionOperationalCommands({
+      commandVersion: () => "1.0.0",
+      runExclusively: async (operation) => {
+        events.push("locks");
+        try {
+          return await operation();
+        } finally {
+          events.push("unlocks");
+        }
+      },
+    });
+
+    await expect(commands.restart()).resolves.toMatchObject({ code: "OSINARA_RESTART_OK" });
+    expect(events[0]).toBe("locks");
+    expect(events.at(-1)).toBe("unlocks");
+    expect(events.filter((event) => event === "compose")).toHaveLength(2);
+  });
 });

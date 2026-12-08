@@ -154,7 +154,10 @@ main() {
   prune_retired_release_images
   # Last: the controller of the release just proven healthy replaces this one for the next deploy.
   install_controller_scripts
-  log_event "DEPLOY_RELEASE_SUCCEEDED" "Release v${REQUESTED_VERSION} is healthy"
+  # The command too, when the install keeps it under BIN_DIR; never fails the recorded deploy.
+  update_command_binary "/usr/local/bin/osinara" "${BIN_DIR}/osinara"
+  # Recorded and announced already: a failing log line must not turn into a failed deploy.
+  log_event "DEPLOY_RELEASE_SUCCEEDED" "Release v${REQUESTED_VERSION} is healthy" || true
 }
 
 trap 'handle_failure "$?" "$LINENO" "command failed"' ERR

@@ -5,12 +5,17 @@
  * - `OperationalHostIdentity`: injectable host identity required by the operational guard.
  * - `assertOperationalHost`: fail-fast root/Linux identity guard.
  * - `requireExactHealthyResponse`: redirect-free exact-URL health validation.
+ * - `managedFileModeAllowed`: whether an installation file's mode is the one it must have.
  * - `createProductionOperationalCommands`: secret-free operational actions for an installed host.
  */
 import { lstat, readFile, realpath } from "node:fs/promises";
 
 import { parseModelProviderConfigBytes } from "../model-config/schema.js";
 import { buildOwnerBootstrapOutput } from "./configuration.js";
+import { commandUpdatesItself } from "./command-layout.ts";
+import { runDoctor } from "./doctor.ts";
+import { runExclusively } from "../model-config/controller.ts";
+import { createInstalledModelConfigDependencies } from "./production-model-config.ts";
 import { InstallerError } from "./errors.js";
 import { composeArgs, parseBootstrapProcessOutput } from "./host-contracts.js";
 import type { OperationalCommandOperations } from "./operational-commands.js";
@@ -43,17 +48,22 @@ export function assertOperationalHost(identity: OperationalHostIdentity): void {
   }
 }
 
+/** The installer writes public configuration as 0644; the updater tightens it to 0600. Secret
+ * files still require exactly 0600 on both paths. */
+export function managedFileModeAllowed(actualMode: number, mode: number): boolean {
+  const permittedModes = mode === 0o644 ? [0o600, 0o644] : [mode];
+  // 0o7777 keeps setuid, setgid and sticky: 04644 is not 0644.
+  return permittedModes.includes(actualMode & 0o7777);
+}
+
 async function requireManagedFile(path: string, mode: number): Promise<Buffer> {
   const metadata = await lstat(path);
-  // The installer writes public configuration as 0644; the updater tightens it to 0600.
-  // Secret files still require exactly 0600 on both paths.
-  const permittedModes = mode === 0o644 ? [0o600, 0o644] : [mode];
   if (
     !metadata.isFile() ||
     metadata.isSymbolicLink() ||
     metadata.uid !== 0 ||
     metadata.gid !== 0 ||
-    !permittedModes.includes(metadata.mode & 0o777) ||
+    !managedFileModeAllowed(metadata.mode, mode) ||
     (await realpath(path)) !== path
   ) {
     throw new InstallerError(
@@ -100,17 +110,9 @@ export async function requireExactHealthyResponse(
   }
 }
 
-async function installationMetadata(): Promise<{
-  address: string;
-  model: string;
-  provider: string;
-  version: string;
-}> {
-  const [manifestBytes, configBytes, tlsEnvBytes] = await Promise.all([
-    requireManagedFile(MANIFEST_PATH, 0o644),
-    requireManagedFile(MODEL_CONFIG_PATH, 0o644),
-    requireManagedFile(TLS_ENV_PATH, 0o600),
-  ]);
+/** The installed release's version from its manifest alone, without the model config. */
+async function installedReleaseVersion(): Promise<string> {
+  const manifestBytes = await requireManagedFile(MANIFEST_PATH, 0o644);
   let manifest: unknown;
   try {
     manifest = JSON.parse(manifestBytes.toString("utf8"));
@@ -131,6 +133,20 @@ async function installationMetadata(): Promise<{
       "Deployment manifest не содержит версию",
     );
   }
+  return version;
+}
+
+async function installationMetadata(): Promise<{
+  address: string;
+  model: string;
+  provider: string;
+  version: string;
+}> {
+  const [version, configBytes, tlsEnvBytes] = await Promise.all([
+    installedReleaseVersion(),
+    requireManagedFile(MODEL_CONFIG_PATH, 0o644),
+    requireManagedFile(TLS_ENV_PATH, 0o600),
+  ]);
   const hostnameLine = tlsEnvBytes.toString("utf8").match(/^OSINARA_HOSTNAME=([^\r\n]+)$/mu);
   if (!hostnameLine?.[1]) {
     throw new InstallerError(
@@ -178,7 +194,20 @@ async function createOwnerBootstrapLink(): Promise<unknown> {
 }
 
 /** Operations never return environment contents or raw container configuration. */
-export function createProductionOperationalCommands(): OperationalCommandOperations {
+export function createProductionOperationalCommands(options: {
+  /** The release this binary was built for (`OSINARA_INSTALL_RELEASE_VERSION`), read when used. */
+  readonly commandVersion: () => string;
+  /**
+   * Runs `restart` under the settings and update locks: a restart during an update's backup or a
+   * settings change would bring services up on the wrong files (review of plan
+   * 2026-12-06-installer-and-commands).
+   */
+  readonly runExclusively?: <T>(operation: () => Promise<T>) => Promise<T>;
+}): OperationalCommandOperations {
+  const exclusively =
+    options.runExclusively ??
+    (<T>(operation: () => Promise<T>) =>
+      runExclusively(createInstalledModelConfigDependencies(), operation));
   return {
     assertHostPrerequisites: async () => {
       assertOperationalHost({
@@ -187,20 +216,26 @@ export function createProductionOperationalCommands(): OperationalCommandOperati
         uid: process.getuid?.(),
       });
     },
-    doctor: async () => {
-      await Promise.all([
-        requireManagedFile(ENV_PATH, 0o600),
-        requireManagedFile(RELEASE_ENV_PATH, 0o600),
-        requireManagedFile(COMPOSE_PATH, 0o644),
-        requireManagedFile(TLS_COMPOSE_PATH, 0o644),
-      ]);
-      const metadata = await installationMetadata();
-      await compose(COMPOSE_PATH, [ENV_PATH, RELEASE_ENV_PATH], ["config", "--quiet"]);
-      await compose(TLS_COMPOSE_PATH, [TLS_ENV_PATH], ["config", "--quiet"]);
-      await requireExactHealthyResponse(LOCAL_HEALTH_URL, globalThis.fetch);
-      await requireExactHealthyResponse(`${metadata.address}/eve/v1/health`, globalThis.fetch);
-      return { code: "OSINARA_DOCTOR_OK", ...metadata };
-    },
+    doctor: async () =>
+      await runDoctor({
+        checkInstallation: async () => {
+          await Promise.all([
+            requireManagedFile(ENV_PATH, 0o600),
+            requireManagedFile(RELEASE_ENV_PATH, 0o600),
+            requireManagedFile(COMPOSE_PATH, 0o644),
+            requireManagedFile(TLS_COMPOSE_PATH, 0o644),
+          ]);
+          const { address, model, provider } = await installationMetadata();
+          await compose(COMPOSE_PATH, [ENV_PATH, RELEASE_ENV_PATH], ["config", "--quiet"]);
+          await compose(TLS_COMPOSE_PATH, [TLS_ENV_PATH], ["config", "--quiet"]);
+          await requireExactHealthyResponse(LOCAL_HEALTH_URL, globalThis.fetch);
+          await requireExactHealthyResponse(`${address}/eve/v1/health`, globalThis.fetch);
+          return { address, model, provider };
+        },
+        commandUpdatesItself: () => commandUpdatesItself(),
+        commandVersion: options.commandVersion(),
+        readReleaseVersion: installedReleaseVersion,
+      }),
     logs: async (lines) => {
       const [application, tls] = await Promise.all([
         compose(
@@ -221,22 +256,23 @@ export function createProductionOperationalCommands(): OperationalCommandOperati
       };
     },
     ownerBootstrap: createOwnerBootstrapLink,
-    restart: async () => {
-      await compose(
-        COMPOSE_PATH,
-        [ENV_PATH, RELEASE_ENV_PATH],
-        ["up", "--detach", "--force-recreate", "--no-build", "--wait", "--wait-timeout", "600"],
-      );
-      await compose(
-        TLS_COMPOSE_PATH,
-        [TLS_ENV_PATH],
-        ["up", "--detach", "--force-recreate", "--no-build", "--wait", "--wait-timeout", "120"],
-      );
-      const metadata = await installationMetadata();
-      await requireExactHealthyResponse(LOCAL_HEALTH_URL, globalThis.fetch);
-      await requireExactHealthyResponse(`${metadata.address}/eve/v1/health`, globalThis.fetch);
-      return { code: "OSINARA_RESTART_OK", ...metadata };
-    },
+    restart: async () =>
+      await exclusively(async () => {
+        await compose(
+          COMPOSE_PATH,
+          [ENV_PATH, RELEASE_ENV_PATH],
+          ["up", "--detach", "--force-recreate", "--no-build", "--wait", "--wait-timeout", "600"],
+        );
+        await compose(
+          TLS_COMPOSE_PATH,
+          [TLS_ENV_PATH],
+          ["up", "--detach", "--force-recreate", "--no-build", "--wait", "--wait-timeout", "120"],
+        );
+        const metadata = await installationMetadata();
+        await requireExactHealthyResponse(LOCAL_HEALTH_URL, globalThis.fetch);
+        await requireExactHealthyResponse(`${metadata.address}/eve/v1/health`, globalThis.fetch);
+        return { code: "OSINARA_RESTART_OK", ...metadata };
+      }),
     status: async () => {
       const metadata = await installationMetadata();
       await requireExactHealthyResponse(LOCAL_HEALTH_URL, globalThis.fetch);

@@ -4,8 +4,19 @@
  * Exports:
  * - `ConfigCommandDependencies`: prompts, live provider adapters, and atomic apply boundary.
  * - `runInteractiveConfigCommand`: selects, smokes, builds, and applies one exact model config.
+ *
+ * Key constructs:
+ * - The command asks for the model, its effort and voice; the background efforts it never asks
+ *   about (silent memory review, person cards) are kept from the active config when the new model
+ *   offers them, and a fallback model id is kept only for the same model (plan
+ *   2026-12-06-installer-and-commands). The active config is read by the controller under its lock.
  */
-import { buildModelProviderConfig } from "../../agent/lib/provider-catalog/model-provider-config-builder.js";
+import type { ModelProviderConfig } from "../../agent/lib/model-provider-config-schema.js";
+import {
+  buildModelProviderConfig,
+  offersEffort,
+} from "../../agent/lib/provider-catalog/model-provider-config-builder.js";
+import { parseModelProviderConfigBytes } from "../model-config/schema.js";
 import type { ApplyModelConfigurationInput } from "../model-config/contracts.js";
 import type {
   ListModels,
@@ -15,7 +26,7 @@ import type {
   ReasoningSelection,
   ValidateModel,
 } from "./contracts.js";
-import { MODEL_PROVIDER_OPTIONS, requireCredential } from "./configuration.js";
+import { confirmModelWithoutImages, MODEL_PROVIDER, requireCredential } from "./configuration.js";
 import { InstallerError } from "./errors.js";
 import {
   decodeReasoningSelection,
@@ -79,18 +90,51 @@ async function selectReasoning(
   return selected;
 }
 
+function keepUnaskedFields(
+  candidate: ModelProviderConfig,
+  activeBytes: Buffer,
+  model: NormalizedModel,
+): ModelProviderConfig {
+  const active = parseModelProviderConfigBytes(activeBytes);
+  const kept = active.agent.models.primary;
+  const primary = { ...candidate.agent.models.primary };
+  // The installer's default (low for the review) is for new installs only: the command neither adds
+  // nor changes a background effort, it only drops one the new model cannot run.
+  for (const field of ["memoryReviewReasoningEffort", "personCardReasoningEffort"] as const) {
+    const effort = kept[field];
+    if (effort !== undefined && offersEffort(model, effort)) primary[field] = effort;
+    else delete primary[field];
+  }
+  const activeTransport = active.agent.transport;
+  const fallbackModelId =
+    activeTransport.protocol === "deepseek-responses" &&
+    kept.id === candidate.agent.models.primary.id
+      ? activeTransport.fallbackModelId
+      : undefined;
+  const transport =
+    fallbackModelId !== undefined && candidate.agent.transport.protocol === "deepseek-responses"
+      ? { ...candidate.agent.transport, fallbackModelId }
+      : candidate.agent.transport;
+  return {
+    ...candidate,
+    agent: { ...candidate.agent, models: { ...candidate.agent.models, primary }, transport },
+  };
+}
+
 export async function runInteractiveConfigCommand(
   dependencies: ConfigCommandDependencies,
 ): Promise<unknown> {
-  const provider = await dependencies.prompts.select(
-    "Выберите поставщика модели",
-    MODEL_PROVIDER_OPTIONS,
-  );
+  const provider = MODEL_PROVIDER;
   const modelApiKey = requireCredential(
     await dependencies.prompts.secret("Введите API-ключ выбранного поставщика модели"),
     "API-ключ модели",
   );
   const model = await selectModel(provider, modelApiKey, dependencies);
+  await confirmModelWithoutImages(
+    model,
+    dependencies.prompts,
+    "OSINARA_CONFIG_MODEL_WITHOUT_IMAGES_DECLINED",
+  );
   const reasoning = await selectReasoning(model, dependencies.prompts);
   await dependencies.validateModel(provider, modelApiKey, model, reasoning);
   const voiceEnabled = await dependencies.prompts.confirm(
@@ -110,7 +154,8 @@ export async function runInteractiveConfigCommand(
     voiceEnabled,
   );
   return await dependencies.apply({
-    configBytes: Buffer.from(`${JSON.stringify(config, null, 2)}\n`, "utf8"),
+    configBytes: (active) =>
+      Buffer.from(`${JSON.stringify(keepUnaskedFields(config, active, model), null, 2)}\n`, "utf8"),
     groqApiKey,
     modelApiKey,
   });
