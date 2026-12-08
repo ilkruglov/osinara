@@ -75,6 +75,32 @@ describe("sweepWhisperPlaceholders", () => {
     expect(store.row()).toMatchObject({ pendingContent: null, status: "answered" });
   });
 
+  it("removes instead of showing an answer whose author lost access before the retry", async () => {
+    const api = placeholderApi();
+    api.edit.mockResolvedValueOnce({ body: {}, ok: false, status: 502 });
+    const store = memoryPlaceholders();
+    store.seed("open");
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    await store.repository.transition(PLACEHOLDER_KEY, {
+      content: { format: "plain", text: "Семейный ответ." },
+      from: ["open"],
+      to: "answered",
+    });
+    await sweepWhisperPlaceholders({ api, placeholders: store.repository });
+
+    // Removed from the family between the failed edit and the minute retry (plan 2026-12-08-product-fixes).
+    const receiverAllowed = vi.fn().mockResolvedValue(false);
+    await sweepWhisperPlaceholders({ api, placeholders: store.repository, receiverAllowed });
+
+    expect(receiverAllowed).toHaveBeenCalledWith(PLACEHOLDER_KEY);
+    expect(api.edit).toHaveBeenCalledTimes(1);
+    expect(api.delete).toHaveBeenCalledExactlyOnceWith(PLACEHOLDER_KEY);
+    // The removal is what the row now waits for, and it is settled: no retry follows.
+    expect(store.row()).toMatchObject({ pendingContent: null });
+    await sweepWhisperPlaceholders({ api, placeholders: store.repository, receiverAllowed });
+    expect(api.delete).toHaveBeenCalledTimes(1);
+  });
+
   it("gives up after the fifth unconfirmed attempt", async () => {
     const api = placeholderApi();
     api.delete.mockResolvedValue({ body: {}, ok: false, status: 500 });

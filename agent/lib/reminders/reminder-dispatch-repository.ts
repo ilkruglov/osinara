@@ -232,15 +232,33 @@ export const reminderDispatchRepository = {
   },
 
   async markDispatchStarted(id: string, leaseToken: string): Promise<void> {
-    const result = await database().query(
-      `UPDATE reminders SET dispatch_started_at = now(), updated_at = now()
-       WHERE id = $1 AND status = 'leased' AND lease_token = $2
-         AND dispatch_started_at IS NULL`,
+    // The lease and the author's membership are both conditions of the write itself, so a lease
+    // another worker took meanwhile is never marked; a person removed from the family after the
+    // claim gets nothing more (plan 2026-12-08-product-fixes).
+    const started = await database().query(
+      `UPDATE reminders AS reminder SET dispatch_started_at = now(), updated_at = now()
+       WHERE reminder.id = $1 AND reminder.status = 'leased' AND reminder.lease_token = $2
+         AND reminder.dispatch_started_at IS NULL
+         AND EXISTS (
+           SELECT 1 FROM family_memberships membership
+           WHERE membership.family_id = reminder.family_id
+             AND membership.user_id = reminder.author_user_id
+         )`,
       [id, leaseToken],
     );
-    if (!result.rowCount) {
-      throw new AppError("AGENT_REMINDER_LEASE_STALE", "Доставка напоминания уже неактуальна");
+    if (started.rowCount === 1) return;
+    const lease = await database().query(
+      `SELECT 1 FROM reminders
+       WHERE id = $1 AND status = 'leased' AND lease_token = $2 AND dispatch_started_at IS NULL`,
+      [id, leaseToken],
+    );
+    if (lease.rowCount === 1) {
+      throw new AppError(
+        "AGENT_REMINDER_DESTINATION_REVOKED",
+        "Автор напоминания больше не состоит в семье",
+      );
     }
+    throw new AppError("AGENT_REMINDER_LEASE_STALE", "Доставка напоминания уже неактуальна");
   },
 
   async complete(

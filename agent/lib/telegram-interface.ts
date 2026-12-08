@@ -52,6 +52,10 @@ const MANAGED_ACTION_LABELS: Readonly<Record<string, Readonly<Record<string, str
     approve: "добавить участника в семью",
     create: "создать приглашение в семейного агента",
   },
+  manage_family_members: {
+    remove:
+      "убрать участника из семьи. Доступ пропадёт сразу во всех чатах, личные данные останутся скрытыми и вернутся при новом приглашении",
+  },
   manage_memory: {
     delete: "удалить запись из памяти",
     edit: "исправить запись в памяти",
@@ -145,6 +149,13 @@ function agentScheduleRecurrenceLines(value: unknown): string[] {
   return [`Периодичность: ${recurrence.kind}, интервал ${recurrence.interval}${days}`];
 }
 
+/** Group message modes as the owner reads them on the confirmation card (plan 2026-12-08-product-fixes). */
+const MESSAGE_MODE_LABELS: Readonly<Record<string, string>> = {
+  addressed_only: "по обращению",
+  all: "по обращению и продолжение разговора",
+  owner_only: "только владелец",
+};
+
 function approvalParameterLines(toolName: string, input: Record<string, unknown>): string[] {
   // Render only reviewed, user-understandable fields; unknown tool payloads remain hidden.
   const safe = (candidate: string): string => JSON.stringify(candidate).slice(1, -1);
@@ -156,6 +167,10 @@ function approvalParameterLines(toolName: string, input: Record<string, unknown>
     const candidate = value(key);
     return candidate ? [`${label}: ${candidate}`] : [];
   };
+  const modeLine = (mode: unknown): string[] =>
+    typeof mode === "string" && mode
+      ? [`Режим сообщений: ${MESSAGE_MODE_LABELS[mode] ?? safe(mode)}`]
+      : [];
   switch (toolName) {
     case "manage_telegram_group": {
       if (input.action === "remove") return line("Telegram chat ID", "telegramChatId");
@@ -174,7 +189,7 @@ function approvalParameterLines(toolName: string, input: Record<string, unknown>
               : null;
         return [
           ...line("Telegram chat ID", "telegramChatId"),
-          ...line("Режим сообщений", "messageMode"),
+          ...modeLine(input.messageMode),
           ...(allowlist !== null
             ? [`Полный список разрешённых инструментов: ${allowlist || "пуст"}`]
             : []),
@@ -197,7 +212,7 @@ function approvalParameterLines(toolName: string, input: Record<string, unknown>
         ...registrationLine("Название", "title"),
         ...registrationLine("Telegram chat ID", "telegramChatId"),
         ...registrationLine("Тип группы", "type"),
-        ...registrationLine("Режим сообщений", "messageMode"),
+        ...modeLine(values.messageMode),
         ...(hasAllowlist ? [`Разрешённые инструменты: ${allowlist || "пуст"}`] : []),
       ];
     }
@@ -213,6 +228,11 @@ function approvalParameterLines(toolName: string, input: Record<string, unknown>
         : input.journalMode === "database"
           ? ["Где вести: дневник в чате; файлы health/ остаются как есть"]
           : [];
+    case "manage_family_members":
+      return [
+        ...line("Участник", "memberDisplayName"),
+        ...line("Telegram user ID", "memberTelegramUserId"),
+      ];
     case "manage_family_invitation":
       if (input.action === "create") return [];
       return [

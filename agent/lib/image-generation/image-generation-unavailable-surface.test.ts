@@ -13,6 +13,10 @@ import { describe, expect, it, vi } from "vitest";
 vi.mock("./image-generation-availability.js", () => ({
   IMAGE_GENERATION_AVAILABLE: false,
 }));
+// The status also lists groups waiting to be registered; no database in this test.
+vi.mock("../telegram-group-join/group-join-repository.js", () => ({
+  groupJoinRepository: { listPending: vi.fn().mockResolvedValue([]) },
+}));
 vi.mock("../telegram-group-administration-repository.js", () => ({
   telegramGroupAdministrationRepository: {
     listStatuses: vi.fn().mockResolvedValue([

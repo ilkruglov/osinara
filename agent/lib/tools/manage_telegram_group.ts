@@ -36,6 +36,7 @@ import {
   ALWAYS_AVAILABLE_SANDBOX_FILE_TOOL_NAMES,
   requiresImageGenerationToolName,
 } from "../tool-policy/group-tool-catalog.js";
+import { groupJoinRepository } from "../telegram-group-join/group-join-repository.js";
 import { resolveTelegramSessionActor } from "../telegram-session-actor.js";
 import {
   requireAction,
@@ -82,7 +83,7 @@ const registrationSchema = z
       .enum(EXTERNAL_MESSAGE_MODES)
       .optional()
       .describe(
-        "Обязательно внутри registration: addressed_only, all или owner_only для external.",
+        "Обязательно внутри registration: addressed_only (ход только по обращению), all (по обращению и ещё 5 минут после твоего ответа тому же человеку без обращения) или owner_only для external.",
       ),
     telegramChatId: z
       .string()
@@ -326,7 +327,7 @@ function requireOwnerTelegramUserId(ctx: SessionContext): string {
 
 const TOOL_DESCRIPTION = [
   "Управлять Telegram-группами семьи из личного чата владельца: status, register, update_policy, start_new_context, remove.",
-  'Выбери один action и передавай только его payload; лишние поля других actions не заполняй, telegramChatId бери из status, не угадывай. Status не требует подтверждения: {"action":"status"}.',
+  'Выбери один action и передавай только его payload; лишние поля других actions не заполняй, telegramChatId бери из status, не угадывай: группы, куда тебя добавили, но ещё не подключили, status отдаёт в pendingGroups. Status не требует подтверждения: {"action":"status"}.',
   "Повторный register с другим type пересоздаёт trust zone и безвозвратно удаляет её историю, workspace, память и сессии; для смены прав используй update_policy: он сохраняет ID, название, тип и все данные. Register сработает, только если владелец создатель или администратор этой группы в Telegram, а бот уже состоит в ней. Remove не выводит бота из чата. Start_new_context не удаляет timeline, память, файлы и pending tasks: следующая реплика в main-чате и каждой теме начнёт новую canonical generation.",
   "Чтобы включить или выключить одно право, сначала status, затем полный toolAllowlist с одним изменением. Во внешней группе messageMode=owner_only сохраняет общую timeline, но ход запускает только владелец семьи; Telegram admin-права его не заменяют. memoryReview=disabled в update_policy выключает тихую проверку памяти по сообщениям внешней группы (сообщения всё равно пишутся в журнал), enabled включает обратно с текущего момента: сообщения за время выключения тихая проверка не разбирает (явная просьба «запомни» работает и при выключенной проверке, если группе выдано право remember и сообщение начинает ход: при owner_only — только от владельца); без поля не меняется.",
   "Enums: action=register | remove | start_new_context | status | update_policy; type=family_private | external; messageMode=addressed_only | all | owner_only.",
@@ -352,6 +353,9 @@ export default defineTool({
         familyId: owner.familyId,
         requestedBy: owner.userId,
       });
+      // Groups a family member added Mia to that nobody registered yet: the id to register comes
+      // from here, never from a guess (plan 2026-12-08-product-fixes).
+      const pendingGroups = await groupJoinRepository.listPending(owner.familyId);
       return {
         groups: groups.map((group) => {
           const visibleGroup = {
@@ -399,6 +403,7 @@ export default defineTool({
             ...(unavailable.length === 0 ? {} : { unavailableConfiguredTools: unavailable }),
           };
         }),
+        pendingGroups,
         total: groups.length,
       };
     }

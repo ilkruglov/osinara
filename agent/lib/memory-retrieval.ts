@@ -30,7 +30,7 @@ import {
   memoryRetrievalRepository,
 } from "./memory-retrieval-repository.js";
 import type { MemoryConflictGroup } from "./memory-retrieval-repository.js";
-import { currentTelegramMessageText } from "./telegram-group-turn-context.js";
+import { currentTelegramMessageText } from "./telegram-current-message-envelope.js";
 import { escapeUntrustedContextJson } from "./untrusted-context-json.js";
 import { memoryThreadBriefRepository } from "./memory-thread-brief-repository.js";
 import type { MemoryThreadContext } from "./memory-thread-context.js";

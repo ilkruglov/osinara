@@ -304,6 +304,36 @@ describe("Telegram interface localization", () => {
     expect(request.prompt).not.toContain("Название: Рабочая\nTelegram chat ID: -100999");
   });
 
+  it.each([
+    ["addressed_only", "по обращению"],
+    ["all", "по обращению и продолжение разговора"],
+  ])("names the message mode %s in words people read", (messageMode, label) => {
+    const request = localizeTelegramInputRequest({
+      action: {
+        callId: "call-register",
+        input: {
+          action: "register",
+          registration: {
+            messageMode,
+            telegramChatId: "-1001",
+            title: "Семья",
+            type: "family_private",
+          },
+        },
+        kind: "tool-call" as const,
+        toolName: "manage_telegram_group",
+      },
+      display: "confirmation" as const,
+      kind: "tool-approval" as const,
+      options: [],
+      prompt: "Approve tool call",
+      requestId: "request-register",
+    });
+
+    expect(request.prompt).toContain(`Режим сообщений: ${label}`);
+    expect(request.prompt).not.toContain(`Режим сообщений: ${messageMode}`);
+  });
+
   it("shows the complete policy replacement and warns that the group stays connected", () => {
     const request = localizeTelegramInputRequest({
       action: {
@@ -326,7 +356,7 @@ describe("Telegram interface localization", () => {
 
     expect(request.prompt).toContain("изменить политику внешней Telegram-группы");
     expect(request.prompt).toContain("Telegram chat ID: -1001");
-    expect(request.prompt).toContain("Режим сообщений: owner_only");
+    expect(request.prompt).toContain("Режим сообщений: только владелец");
     expect(request.prompt).toContain(
       "Полный список разрешённых инструментов: remember, list_group_history",
     );

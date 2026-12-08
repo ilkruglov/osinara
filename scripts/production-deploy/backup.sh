@@ -311,3 +311,173 @@ restart_current_release() {
   resume_new_turns || log_event "DEPLOY_TURN_PAUSE_RESUME_FAILED" "New turns stay paused until the pause expires"
   return 0
 }
+
+# Rollback to the backup of the last update (plan 2026-12-08-product-fixes): the release it was
+# taken before, both databases, the durable volumes and the five release files, exactly as they were
+# just before that update. Everything written after it is lost; the owner is told so before it starts.
+# The journal (`ROLLBACK_JOURNAL`, common.sh) names the backup and the phase: `restoring` is repeated
+# from the start (every step overwrites), `restored` only starts and checks the release again, so
+# nothing the restored release wrote is erased by a repeat. A backup rolled back to is marked done.
+readonly ROLLBACK_RELEASE_FILES=(.env agent-model-providers.json release.env compose.installation.json osinara-deployment.json)
+readonly ROLLBACK_DONE_MARKER="rolled-back"
+ROLLBACK_BACKUP_DIR=""
+ROLLBACK_TO_VERSION=""
+ROLLBACK_FROM_VERSION=""
+ROLLBACK_APP_IMAGE=""
+ROLLBACK_PHASE=""
+ROLLBACK_VOLUMES=()
+
+# The newest deploy backup, or the one an interrupted rollback named, with its phase.
+select_rollback_backup() {
+  local name="" path candidate
+  if [[ -e "$ROLLBACK_JOURNAL" ]]; then
+    name="$(sed -n 1p "$ROLLBACK_JOURNAL")"
+    ROLLBACK_PHASE="$(sed -n 2p "$ROLLBACK_JOURNAL")"
+    [[ "$name" =~ $DEPLOY_BACKUP_NAME_PATTERN && -d "${BACKUPS_DIR}/${name}" &&
+       ("$ROLLBACK_PHASE" == "restoring" || "$ROLLBACK_PHASE" == "restored") ]] ||
+      fail "ROLLBACK_JOURNAL_INVALID" "The interrupted rollback names no deploy backup or phase"
+  else
+    for path in "$BACKUPS_DIR"/*; do
+      candidate="${path##*/}"
+      [[ -d "$path" && "$candidate" =~ $DEPLOY_BACKUP_NAME_PATTERN ]] || continue
+      [[ -z "$name" || "$candidate" > "$name" ]] && name="$candidate"
+    done
+    [[ -n "$name" ]] || fail "ROLLBACK_BACKUP_MISSING" "There is no deploy backup to roll back to"
+    [[ ! -e "${BACKUPS_DIR}/${name}/${ROLLBACK_DONE_MARKER}" ]] ||
+      fail "ROLLBACK_ALREADY_DONE" "The server was already rolled back to this backup"
+  fi
+  ROLLBACK_BACKUP_DIR="${BACKUPS_DIR}/${name}"
+  ROLLBACK_FROM_VERSION="${name##*-to-v}"
+  ROLLBACK_TO_VERSION="$(jq -er '.version' "${ROLLBACK_BACKUP_DIR}/osinara-deployment.json")" ||
+    fail "ROLLBACK_BACKUP_INVALID" "The backup carries no release manifest"
+  require_semver "$ROLLBACK_TO_VERSION"
+  ROLLBACK_APP_IMAGE="$(jq -er '.images.app' "${ROLLBACK_BACKUP_DIR}/osinara-deployment.json")" ||
+    fail "ROLLBACK_BACKUP_INVALID" "The backup manifest names no application image"
+}
+
+# On disk before the next step: after a power loss a `restoring` read back in place of `restored`
+# would restore the backup again over what the started release had written.
+write_rollback_journal() {
+  printf '%s\n%s\n' "${ROLLBACK_BACKUP_DIR##*/}" "$1" > "${ROLLBACK_JOURNAL}.tmp"
+  sync -- "${ROLLBACK_JOURNAL}.tmp"
+  mv -f "${ROLLBACK_JOURNAL}.tmp" "$ROLLBACK_JOURNAL"
+  sync -- "$BASE_DIR"
+}
+
+# The backup is marked before the journal goes, both on disk: a backup rolled back to is never
+# offered again, even after a power loss.
+mark_rollback_done() {
+  date -u +'%Y-%m-%dT%H:%M:%SZ' > "${ROLLBACK_BACKUP_DIR}/${ROLLBACK_DONE_MARKER}"
+  sync -- "${ROLLBACK_BACKUP_DIR}/${ROLLBACK_DONE_MARKER}" "$ROLLBACK_BACKUP_DIR"
+}
+
+# The whole set is checked before anything changes: the five files, both databases and an archive for
+# every durable volume the backup's own Compose declares, each listed in SHA256SUMS and matching it.
+# Only those volumes are restored: an archive outside the list never empties a volume.
+verify_rollback_backup() {
+  local name binding volume logical declared
+  local -a listed=()
+  [[ -f "${ROLLBACK_BACKUP_DIR}/SHA256SUMS" ]] ||
+    fail "ROLLBACK_BACKUP_INCOMPLETE" "The backup has no SHA256SUMS"
+  mapfile -t listed < <(sed -E 's/^[0-9a-f]{64}  //' "${ROLLBACK_BACKUP_DIR}/SHA256SUMS")
+  require_listed() {
+    local wanted="$1" entry
+    for entry in "${listed[@]}"; do [[ "$entry" == "$wanted" ]] && return 0; done
+    fail "ROLLBACK_BACKUP_INCOMPLETE" "The backup does not list ${wanted}"
+  }
+  for name in "${ROLLBACK_RELEASE_FILES[@]}" postgres.dump workflow-postgres.dump; do
+    require_listed "$name"
+  done
+  ROLLBACK_VOLUMES=()
+  for binding in "${DURABLE_VOLUME_BINDINGS[@]}"; do
+    volume="${binding%%|*}"
+    logical="${binding#*|}"
+    declared=0
+    compose_declares_volume "${ROLLBACK_BACKUP_DIR}/compose.installation.json" "$logical" ||
+      declared=$?
+    # Only a clear «not declared» skips a volume; an unreadable Compose file is no backup.
+    [[ "$declared" -ne 1 ]] || continue
+    [[ "$declared" -eq 0 ]] ||
+      fail "ROLLBACK_BACKUP_INVALID" "The backup's Compose file does not say which volumes it has"
+    require_listed "${volume}.tar.gz"
+    ROLLBACK_VOLUMES+=("$volume")
+  done
+  # A deploy backup always holds a volume (`DEPLOY_BACKUP_VOLUME_SET_EMPTY`): none means no backup.
+  ((${#ROLLBACK_VOLUMES[@]} > 0)) ||
+    fail "ROLLBACK_BACKUP_INVALID" "The backup's Compose file declares no durable volume"
+  (cd "$ROLLBACK_BACKUP_DIR" && sha256sum --check --quiet --strict SHA256SUMS) >/dev/null ||
+    fail "ROLLBACK_BACKUP_CORRUPT" "The backup does not match its checksums"
+}
+
+# The images of the release the backup was taken from: kept locally, or pulled by digest.
+require_rollback_images() {
+  local image
+  while IFS= read -r image; do
+    docker image inspect "$image" >/dev/null 2>&1 || docker pull --quiet "$image" >/dev/null ||
+      fail "ROLLBACK_IMAGES_UNAVAILABLE" "The image of v${ROLLBACK_TO_VERSION} is neither here nor downloadable: ${image}"
+  done < <(jq -r '.images | to_entries[] | .value' "${ROLLBACK_BACKUP_DIR}/osinara-deployment.json")
+}
+
+# A volume is emptied before its archive is unpacked: a file written only by the newer release
+# would otherwise stay.
+restore_durable_volumes() {
+  local volume
+  for volume in "${ROLLBACK_VOLUMES[@]}"; do
+    docker run --rm --network none --entrypoint /bin/sh \
+      --volume "${volume}:/data" --volume "${ROLLBACK_BACKUP_DIR}:/backup:ro" "$ROLLBACK_APP_IMAGE" \
+      -c 'find /data -mindepth 1 -delete && tar -xzf "/backup/$1" -C /data' sh "${volume}.tar.gz" ||
+      fail "ROLLBACK_VOLUME_RESTORE_FAILED" "Could not restore volume ${volume}"
+  done
+}
+
+restore_release_files() {
+  local name mode
+  for name in "${ROLLBACK_RELEASE_FILES[@]}"; do
+    mode="$(stat -c '%a' "${ROLLBACK_BACKUP_DIR}/${name}")"
+    install -o root -g root -m "$mode" "${ROLLBACK_BACKUP_DIR}/${name}" "${BASE_DIR}/${name}.rollback.$$" &&
+      mv -f "${BASE_DIR}/${name}.rollback.$$" "${BASE_DIR}/${name}" ||
+      fail "ROLLBACK_FILE_RESTORE_FAILED" "Could not restore ${name}"
+  done
+}
+
+# A settings change the release taken back left unfinished: its bytes no longer match the restored
+# `.env` and model config, and its recovery would write them over.
+forget_unfinished_settings_change() {
+  rm -f -- "${BASE_DIR}/.model-config.transaction"
+}
+
+# After the restored release is up: the images only the release taken back used, then its directory
+# (left in place, the next update's image pruning would keep its images and drop the running ones).
+# Housekeeping, like that pruning: a failure is logged and the rollback stands.
+retire_rolled_back_release() {
+  [[ "$ROLLBACK_FROM_VERSION" != "$ROLLBACK_TO_VERSION" ]] || return 0
+  local retired="${RELEASES_DIR}/v${ROLLBACK_FROM_VERSION}" path ref
+  [[ -d "$retired" ]] || return 0
+  declare -A kept=()
+  while IFS= read -r ref; do kept["$ref"]=1; done < <(release_image_refs_from_env "$GLOBAL_RELEASE_ENV")
+  for path in "$RELEASES_DIR"/*/; do
+    [[ "${path%/}" == "$retired" ]] && continue
+    while IFS= read -r ref; do kept["$ref"]=1; done < <(release_image_refs_from_env "${path}release.env")
+  done
+  while IFS= read -r ref; do
+    [[ -n "${kept[$ref]+kept}" ]] && continue
+    docker image inspect "$ref" >/dev/null 2>&1 || continue
+    docker image rm "$ref" >/dev/null 2>&1 ||
+      log_event "ROLLBACK_IMAGE_KEPT" "Could not remove an image of v${ROLLBACK_FROM_VERSION}"
+  done < <(release_image_refs_from_env "${retired}/release.env")
+  rm -rf -- "$retired" ||
+    log_event "ROLLBACK_RELEASE_DIRECTORY_KEPT" "Could not remove the directory of v${ROLLBACK_FROM_VERSION}"
+}
+
+# After a failed rollback nothing but PostgreSQL runs. Every failure is returned rather than left to
+# errexit: the failure handler calls this with errexit off.
+halt_rollback_services() {
+  local services service
+  local -a service_names=()
+  services="$(compose_current config --services)" || return 1
+  while IFS= read -r service; do
+    [[ -n "$service" && "$service" != "postgres" ]] && service_names+=("$service")
+  done <<< "$services"
+  ((${#service_names[@]} > 0)) || return 0
+  compose_current stop "${service_names[@]}" || return 1
+}

@@ -4,8 +4,9 @@
  * Constructs covered:
  * - Messages with a personal sender may form a series: text, photos, image and text files, and
  *   forwards (an album and the text after it are one turn, 25 November 2026).
- * - Replies and mentions aimed at someone else (in the text or the caption), commands, voice and
- *   other media stay alone.
+ * - Replies and mentions aimed at someone else (in the text or the caption, also without a
+ *   username or quoting another chat), commands, voice and other media stay alone; a forum topic's
+ *   root is no reply, so topics have series too (plan 2026-12-08-product-fixes).
  * - A series continues only for the same author in the same chat and topic.
  * - The series marker survives the raw-message transport and rejects malformed shapes.
  */
@@ -21,6 +22,18 @@ import {
 
 const BOT = "family_agent";
 const PHOTO = [{ file_id: "p", file_unique_id: "u", height: 1, width: 1 }];
+/** A message in forum topic 7: Telegram makes it a reply to the topic's first message. */
+const TOPIC = {
+  is_topic_message: true,
+  message_thread_id: 7,
+  reply_to_message: {
+    chat: { id: -100, type: "supergroup" },
+    date: 1,
+    forum_topic_created: { icon_color: 1, name: "Дача" },
+    from: { first_name: "Анна", id: 101, is_bot: false },
+    message_id: 7,
+  },
+};
 
 function update(message: Record<string, unknown>, updateId = 1) {
   const parsed = parseTelegramUpdate({
@@ -104,6 +117,45 @@ describe("isSeriesEligible", () => {
       },
     ],
     ["empty text", { text: "   " }],
+    [
+      "mention of someone without a username",
+      {
+        entities: [
+          {
+            length: 5,
+            offset: 0,
+            type: "text_mention",
+            user: { first_name: "Борис", id: 202, is_bot: false },
+          },
+        ],
+        text: "Борис, а у тебя?",
+      },
+    ],
+    [
+      "reply quoting another chat",
+      {
+        external_reply: {
+          origin: {
+            date: 1,
+            sender_user: { first_name: "Боря", id: 102, is_bot: false },
+            type: "user",
+          },
+        },
+      },
+    ],
+    [
+      "reply to someone else inside a topic",
+      {
+        ...TOPIC,
+        reply_to_message: {
+          chat: { id: -100, type: "supergroup" },
+          date: 1,
+          from: { first_name: "Боря", id: 102, is_bot: false },
+          message_id: 9,
+          text: "х",
+        },
+      },
+    ],
   ])("keeps %s out of a series", (_name, overrides) => {
     expect(isSeriesEligible(update(overrides), BOT)).toBe(false);
   });
@@ -196,6 +248,19 @@ describe("continuesSeries", () => {
         BOT,
       ),
     ).toBe(true);
+  });
+
+  it("reads a topic's root as no reply, so a topic has series and albums too", () => {
+    expect(
+      continuesSeries(
+        update({ ...TOPIC, caption: "дача", photo: PHOTO, text: undefined }, 1),
+        update({ ...TOPIC, photo: PHOTO, text: undefined }, 2),
+        BOT,
+      ),
+    ).toBe(true);
+    expect(continuesSeries(update(TOPIC, 1), update({ ...TOPIC, text: "и ещё" }, 2), BOT)).toBe(
+      true,
+    );
   });
 
   it.each([

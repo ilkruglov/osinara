@@ -27,7 +27,7 @@ import {
   text,
 } from "./fuel-map.js";
 
-const YANDEX_MAPS_URL = process.env.YANDEX_MAPS_URL ?? "https://yandex.ru/maps/";
+const YANDEX_MAPS_URL = "https://yandex.ru/maps/";
 const TIMEOUT_MS = 20_000;
 const YANDEX_GRADES: Record<FuelType, string[]> = {
   AI_100: ["AI100"],

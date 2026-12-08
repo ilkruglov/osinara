@@ -61,7 +61,9 @@ const PRIVATE_CHARACTER_BUDGET = 17_000;
 // +200 on 3 December 2026: the same image contract (the model sees images itself).
 // +300 on 4 December 2026: the same documents rule (measured 19 270); +200 the same day for the
 // same search_image rule (19 427).
-const FAMILY_CHARACTER_BUDGET = 19_500;
+// +300 on 8 December 2026: a follow-up without an address in mode `all` (plan
+// 2026-12-08-product-fixes) is answered when it continues the conversation, else silence (19 706).
+const FAMILY_CHARACTER_BUDGET = 19_800;
 // Raised by 400 on 6 September 2026 for the addressing section with the explicit silence directive,
 // then by 2 200 on 7 September for the participants section ported from upstream v0.21.2: opinions
 // about behaviour on request, comparisons by a stated criterion, no diagnoses, no template refusal,
@@ -89,7 +91,8 @@ const EXTERNAL_CHARACTER_BUDGET = 15_100;
 // measured 26 503); +300 the same day for its section: the documents are in the request whole,
 // and one not there is not retold from its name (measured 26 829); +200 the same day for the
 // search_image rule, which a group with both the image and the search right gets (26 986).
-const EXTERNAL_WORST_CASE_CHARACTER_BUDGET = 27_100;
+// +300 on 8 December 2026: the same follow-up rule of mode `all` (measured 27 358).
+const EXTERNAL_WORST_CASE_CHARACTER_BUDGET = 27_400;
 // Raised by 300 on 5 September 2026 for the two analyst skill lines in the external grant block,
 // then by 600 the same day for the memory policy (used-memory directive, selection criterion),
 // then by 300 for the owner's rule on mild, self-invented swearing in the core, then by 300 on

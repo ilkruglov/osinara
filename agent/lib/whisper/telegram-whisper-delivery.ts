@@ -18,6 +18,10 @@
  *   with the placeholder still open says so, a failure never replaces an answer, and an answer may
  *   replace a failure or the «no answer» text. An edit Telegram did not confirm is retried by the
  *   minute sweep (`whisper-placeholder-sweep.ts`).
+ * - The author's access is read again before anything is shown, and the chat must still be the
+ *   group the answer was prepared in: a person removed from the family meanwhile, or a group
+ *   registered again as another type, gets the placeholder removed, not the answer (plan
+ *   2026-12-08-product-fixes). `whisperReceiverGroup` serves the minute retry too.
  * - Authored asides are joined into one message. A second ephemeral message without a reply
  *   anchor is allowed only to a chat administrator, so an answer longer than one message keeps the
  *   whole paragraphs that fit and says that the rest did not.
@@ -33,6 +37,9 @@ import {
   TELEGRAM_WHISPER_PLACEHOLDER_ATTRIBUTE,
   TELEGRAM_WHISPER_RECEIVER_ATTRIBUTE,
 } from "./telegram-whisper.js";
+import { database } from "../database.js";
+import { telegramRepository } from "../telegram-repository.js";
+import { authorizeTelegramWhisper } from "./telegram-whisper-access.js";
 import type { WhisperPlaceholderKey } from "./whisper-placeholder-repository.js";
 import {
   PRODUCTION_WHISPER_PLACEHOLDER_DEPENDENCIES,
@@ -46,6 +53,32 @@ export const WHISPER_TRUNCATED_NOTE =
   "\n\n…Ответ длиннее, чем помещается в шёпот; продолжение спросите в личке.";
 
 type WhisperAuth = Pick<SessionAuth, "current">;
+
+export interface WhisperDeliveryDependencies extends WhisperPlaceholderDependencies {
+  /** The group where the receiver may whisper now, or null; absent, nothing is re-read. */
+  readonly receiverGroup?: (target: WhisperPlaceholderKey) => Promise<string | null>;
+}
+
+/** The registered group of the chat where the receiver may whisper now, or null. */
+export async function whisperReceiverGroup(target: WhisperPlaceholderKey): Promise<string | null> {
+  const registered = await database().query<{ telegram_chat_type: string | null }>(
+    "SELECT telegram_chat_type FROM telegram_groups WHERE telegram_chat_id = $1",
+    [target.chatId],
+  );
+  const type = registered.rows[0]?.telegram_chat_type;
+  if (type !== "group" && type !== "supergroup") return null;
+  const authorized = await authorizeTelegramWhisper(
+    telegramRepository,
+    { chat: { id: target.chatId, type } },
+    target.receiverUserId,
+  );
+  return authorized?.group.groupId ?? null;
+}
+
+const PRODUCTION_WHISPER_DELIVERY_DEPENDENCIES: WhisperDeliveryDependencies = {
+  ...PRODUCTION_WHISPER_PLACEHOLDER_DEPENDENCIES,
+  receiverGroup: whisperReceiverGroup,
+};
 
 export function telegramWhisperTarget(auth: WhisperAuth): WhisperPlaceholderKey | null {
   if (!isTelegramWhisperSession(auth)) return null;
@@ -150,10 +183,21 @@ function presented(markdown: string): TelegramWhisperContent | null {
   return placeholderContent(stripTelegramAsideDirectives(markdown));
 }
 
+async function receiverStillThere(
+  target: WhisperPlaceholderKey,
+  auth: WhisperAuth,
+  receiverGroup: (target: WhisperPlaceholderKey) => Promise<string | null>,
+): Promise<boolean> {
+  const group = await receiverGroup(target);
+  // A turn without the group it was prepared in proves nothing about the receiver: no answer.
+  const preparedIn = auth.current?.attributes?.groupId;
+  return group !== null && typeof preparedIn === "string" && group === preparedIn;
+}
+
 export async function deliverTelegramWhisperCompletion(
   data: { finishReason: string; message?: string | null },
   auth: WhisperAuth,
-  dependencies: WhisperPlaceholderDependencies = PRODUCTION_WHISPER_PLACEHOLDER_DEPENDENCIES,
+  dependencies: WhisperDeliveryDependencies = PRODUCTION_WHISPER_DELIVERY_DEPENDENCIES,
 ): Promise<void> {
   const target = telegramWhisperTarget(auth);
   if (!target) return;
@@ -177,6 +221,16 @@ export async function deliverTelegramWhisperCompletion(
       ? { format: "plain" as const, text: output.emoji }
       : presented(output.message);
   if (!content) return;
+  const { receiverGroup } = dependencies;
+  if (receiverGroup && !(await receiverStillThere(target, auth, receiverGroup))) {
+    console.warn(JSON.stringify({ code: "AGENT_TELEGRAM_WHISPER_AUTHOR_REVOKED" }));
+    await writeWhisperPlaceholder(
+      target,
+      { content: { remove: true }, from: ["open", "progress", "failed"], to: "answered" },
+      dependencies,
+    );
+    return;
+  }
   // Interim text never replaces the answer, and stops once the turn has been told it failed.
   const change =
     output.kind === "progress"

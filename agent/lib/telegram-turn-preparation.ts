@@ -53,6 +53,7 @@ import {
   preparedTurnImages,
   uniqueAttachments,
 } from "./telegram-turn-media.js";
+import { telegramNonTextContent } from "./telegram-non-text-content.js";
 import { readTelegramUpdateMarker } from "./telegram-update-marker.js";
 import type { parseExternalGroupToolAllowlist } from "./tool-policy/group-tool-catalog.js";
 import { createTurnInterjectionMarker } from "./turn-interjection/turn-interjection-block.js";
@@ -67,6 +68,8 @@ export interface TelegramTurnPreparationInput {
   dispatchText: string;
   exactReplyRoute: string | undefined;
   externalAllowlist: ReturnType<typeof parseExternalGroupToolAllowlist>;
+  /** The person did not address Mia but goes on soon after her answer to them. */
+  followUpWithoutAddress: boolean;
   forumTopicId: string | null;
   group: RegisteredGroup | null;
   inboundTimeline: Awaited<ReturnType<typeof bindTelegramConversationTimeline>>["inboundTimeline"];
@@ -193,6 +196,7 @@ export async function prepareTelegramTurn(
     });
   }
   const senderTag = telegramSenderTag(message);
+  const nonTextContent = telegramNonTextContent(message);
   const preparedGroupTurnContext = await repositories.groupContext.prepare({
     applicationSessionId: appSession.id,
     attachmentReferenceAccess:
@@ -210,10 +214,12 @@ export async function prepareTelegramTurn(
     currentSenderUsername: actor.username,
     currentSequence: inboundTimeline.sequenceId,
     ...(group ? {} : { conversationId: conversation.id }),
+    ...(input.followUpWithoutAddress ? { followUpWithoutAddress: true } : {}),
     groupId: group?.groupId ?? null,
     // The model reads a forward as someone else's words; routing above read the plain text.
     messageText: withForwardMarker(telegramForwardMarker(message.raw), dispatchText),
     messageThreadId: forumTopicId,
+    ...(nonTextContent === null ? {} : { nonTextContent }),
     ...(replyQuotedText === null ? {} : { replyQuotedText }),
     ...(replyTargetSnapshot === null ? {} : { replyTargetSnapshot }),
     replyTargetUnavailable: inboundTimeline.replyTargetUnavailable,

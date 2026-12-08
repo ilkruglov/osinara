@@ -25,7 +25,13 @@ export async function beginAgentScheduleDispatch(
       `UPDATE agent_schedules SET dispatch_started_at = now(), updated_at = now()
         WHERE id = $1 AND status = 'leased' AND lease_token = $2
           AND dispatch_started_at IS NULL
-          AND (scope <> 'group' OR (
+          -- The author's membership is read again at the start: a person removed from the family
+          -- after the claim starts no model turn (plan 2026-12-08-product-fixes).
+          AND ((scope <> 'group' AND EXISTS (
+            SELECT 1 FROM family_memberships
+             WHERE family_id = agent_schedules.family_id
+               AND user_id = agent_schedules.author_user_id
+          )) OR (scope = 'group' AND
             EXISTS (
               SELECT 1 FROM family_memberships
                WHERE family_id = agent_schedules.family_id
@@ -42,14 +48,14 @@ export async function beginAgentScheduleDispatch(
       [job.id, job.leaseToken],
     );
     if (schedule.rowCount !== 1) {
-      // A still-current group lease failed only its live authorization predicate.
+      // A still-current lease failed only its live authorization predicate.
       const revoked = await client.query<{ family_id: string }>(
         `UPDATE agent_schedules
             SET status = 'failed', lease_token = NULL, lease_expires_at = NULL,
                 dispatch_started_at = NULL,
                 last_error_code = 'AGENT_SCHEDULE_DESTINATION_REVOKED', updated_at = now()
           WHERE id = $1 AND status = 'leased' AND lease_token = $2
-            AND dispatch_started_at IS NULL AND scope = 'group'
+            AND dispatch_started_at IS NULL
           RETURNING family_id`,
         [job.id, job.leaseToken],
       );

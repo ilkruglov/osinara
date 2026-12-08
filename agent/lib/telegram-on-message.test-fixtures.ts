@@ -114,6 +114,9 @@ export function repositories() {
     family: {
       claimInvitation: vi.fn(),
     },
+    followUps: {
+      answeredRecently: vi.fn().mockResolvedValue(false),
+    },
     groupContext: {
       prepare: vi.fn().mockResolvedValue(preparedTurnContext()),
     },

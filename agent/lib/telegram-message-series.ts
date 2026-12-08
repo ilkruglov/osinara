@@ -17,12 +17,10 @@
  */
 import type { TelegramMessage, TelegramUpdate } from "eve/channels/telegram";
 
+import { addressesSomeoneElse } from "./telegram-addressed-elsewhere.js";
 import {
   classifyTelegramInboundMedia,
-  isReplyToBot,
-  isTelegramForward,
   isTelegramSlashCommand,
-  mentionsAnotherUsername,
   telegramMessageText,
 } from "./telegram-message-policy.js";
 
@@ -69,13 +67,9 @@ export function isSeriesEligible(update: TelegramUpdate, botUsername: string): b
   const text = telegramMessageText(message).trim();
   if (media === "none" && !text) return false;
   if (isTelegramSlashCommand(text)) return false;
-  // Replies and mentions that point at someone other than this bot are that person's thread; a
-  // forward's mentions are its author's words, not the sender's.
-  if (message.replyToMessage && !isReplyToBot(message, botUsername)) return false;
-  if (!isTelegramForward(message.raw) && mentionsAnotherUsername(text, botUsername)) {
-    return false;
-  }
-  return true;
+  // Replies and mentions that point at someone other than this bot are that person's thread, by
+  // the rule the follow-up window applies too (a forum topic's root is no reply).
+  return !addressesSomeoneElse(message, text, botUsername);
 }
 
 export function continuesSeries(

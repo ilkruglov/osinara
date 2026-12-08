@@ -8,10 +8,10 @@
  * Key constructs:
  * - The source is the official public MCP server of ВкусВилл (https://mcp.vkusvill.ru/mcp): read
  *   without a key, so the bot has no access to anyone's account. It assembles a cart link; the
- *   person opens it, chooses the address and pays. `GROCERY_MCP_URL` overrides the endpoint.
+ *   person opens it, chooses the address and pays. The address is fixed: no setting overrides it.
  * - Ported from artkruglov/homka (Apache-2.0) on 26 сентября 2026.
  */
-export const GROCERY_MCP_URL = process.env.GROCERY_MCP_URL ?? "https://mcp.vkusvill.ru/mcp";
+export const GROCERY_MCP_URL = "https://mcp.vkusvill.ru/mcp";
 
 /** The source pages by ten; the model needs no more. */
 export const GROCERY_SEARCH_MAX_ITEMS = 10;

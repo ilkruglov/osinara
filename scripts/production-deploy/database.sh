@@ -296,3 +296,50 @@ SQL
 )"
   [[ "$chats" =~ ^-?[0-9]+$ ]] && OWNER_CHAT_ID="$chats"
 }
+
+# Rollback (plan 2026-12-08-product-fixes): a database is dropped and created again before its dump
+# goes back in, so nothing a newer release added (a table, a migration row) is left over for the
+# next update to trip on. The application role's grants come back with the `migrate` service on
+# start (`--no-privileges` dumps carry none). The Workflow database is owned by its own role and
+# restored as it, so the agent can use it; it has no extensions to create.
+restore_rollback_databases() {
+  local backup_dir="$1"
+  compose_current exec -T postgres psql --username osinara --dbname postgres \
+    --set ON_ERROR_STOP=1 --command 'DROP DATABASE IF EXISTS osinara WITH (FORCE)' \
+    --command 'CREATE DATABASE osinara OWNER osinara' >/dev/null ||
+    fail "ROLLBACK_DATABASE_RESTORE_FAILED" "Could not recreate the application database"
+  compose_current exec -T postgres pg_restore --username osinara --dbname osinara \
+    --no-owner --no-privileges --single-transaction --exit-on-error \
+    < "${backup_dir}/postgres.dump" ||
+    fail "ROLLBACK_DATABASE_RESTORE_FAILED" "Could not restore the application database"
+  [[ -f "${backup_dir}/workflow-postgres.dump" ]] || return 0
+  compose_current exec -T postgres psql --username osinara --dbname postgres \
+    --set ON_ERROR_STOP=1 --command 'DROP DATABASE IF EXISTS osinara_workflow WITH (FORCE)' \
+    --command 'CREATE DATABASE osinara_workflow OWNER osinara_workflow' >/dev/null ||
+    fail "ROLLBACK_DATABASE_RESTORE_FAILED" "Could not recreate the Workflow database"
+  compose_current exec -T postgres pg_restore --username osinara --dbname osinara_workflow \
+    --role osinara_workflow --no-owner --no-privileges --single-transaction --exit-on-error \
+    < "${backup_dir}/workflow-postgres.dump" ||
+    fail "ROLLBACK_DATABASE_RESTORE_FAILED" "Could not restore the Workflow database"
+}
+
+# The restored database still shows the rolled-back update as `deploying` (the dump is taken after
+# the claim): it ends as failed with its own code whatever its lease, and `target_version` being
+# unique keeps that release from being offered again.
+mark_rolled_back_proposal() {
+  local version="$1"
+  psql_current --set="target_version=${version}" >/dev/null <<'SQL'
+UPDATE software_update_proposals
+   SET status = 'failed',
+       result = jsonb_build_object('code', 'DEPLOY_RELEASE_ROLLED_BACK',
+                                   'message', 'The owner rolled this update back'),
+       result_error_code = 'DEPLOY_RELEASE_ROLLED_BACK',
+       result_error_message = 'The owner rolled this update back',
+       deployment_lease_token = NULL,
+       deployment_lease_expires_at = NULL,
+       completed_at = coalesce(completed_at, now()),
+       updated_at = now()
+ WHERE target_version = :'target_version'
+   AND status IN ('deploying', 'ambiguous', 'succeeded', 'failed');
+SQL
+}

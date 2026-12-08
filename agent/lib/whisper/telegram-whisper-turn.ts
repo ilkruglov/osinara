@@ -31,7 +31,7 @@ import { visibleTelegramTimelineEntry } from "../telegram-attachment-reference-a
 import { selectTelegramGroupJournalContext } from "../telegram-group-journal-context.js";
 import type { TelegramGroupJournalRepository } from "../telegram-group-journal-repository.js";
 import { telegramForumTopicId } from "../telegram-group-message-storage.js";
-import { composeTelegramTurnMessage } from "../telegram-group-turn-context.js";
+import { composeTelegramTurnMessage } from "../telegram-current-message-envelope.js";
 import type { TelegramInboundActor } from "../telegram-inbound-actor.js";
 import { telegramProfileName, telegramSessionScope } from "../telegram-on-message-context.js";
 import { fitReplyParts } from "../telegram-reply-fit.js";

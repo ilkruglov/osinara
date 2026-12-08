@@ -7,7 +7,7 @@
  * - The update exclusion takes the deploy controller's own lock file, so a running update refuses;
  *   checked against a real second `flock` holder.
  */
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -17,6 +17,7 @@ import {
   createProductionModelConfigDependencies,
   DEPLOY_CONTROLLER_LOCK_PATH,
   PRODUCTION_MODEL_CONFIG_PATHS,
+  ROLLBACK_JOURNAL_PATH,
 } from "./production.js";
 import { modelConfigError } from "./errors.js";
 import { holdKernelLock } from "./kernel-lock.js";
@@ -79,6 +80,41 @@ describe("production model configuration dependencies", () => {
     } finally {
       await rm(directory, { force: true, recursive: true });
     }
+  });
+
+  it("refuses while a rollback is unfinished, without keeping the lock", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "osinara-update-lock-"));
+    const path = join(directory, "deploy.lock");
+    const rollbackJournal = join(directory, "rollback-in-progress");
+    try {
+      await writeFile(rollbackJournal, "20261205T100000Z-to-v1.8.75\n");
+      const dependencies = createProductionModelConfigDependencies(
+        { health: vi.fn(), preflight: vi.fn(), restart: vi.fn() },
+        { path, rollbackJournal, waitSeconds: 1 },
+      );
+
+      await expect(dependencies.excludeUpdate()).rejects.toMatchObject({
+        code: "OSINARA_ROLLBACK_IN_PROGRESS",
+      });
+      const free = await holdKernelLock({
+        busy: () => modelConfigError("TEST_BUSY", "busy"),
+        target: path,
+      });
+      await free();
+    } finally {
+      await rm(directory, { force: true, recursive: true });
+    }
+  });
+
+  it("names the rollback journal the controller writes", async () => {
+    const common = await readFile(
+      new URL("../production-deploy/common.sh", import.meta.url),
+      "utf8",
+    );
+
+    expect(common).toContain('readonly BASE_DIR="/opt/osinara"');
+    expect(common).toContain('readonly ROLLBACK_JOURNAL="${BASE_DIR}/rollback-in-progress"');
+    expect(ROLLBACK_JOURNAL_PATH).toBe("/opt/osinara/rollback-in-progress");
   });
 
   it("waits through a lock the deploy controller holds for a moment", async () => {

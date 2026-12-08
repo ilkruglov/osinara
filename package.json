@@ -12,7 +12,6 @@
     "bootstrap:code": "node --experimental-strip-types scripts/create-bootstrap-code.ts",
     "dev": "eve dev",
     "install:gws": "node --experimental-strip-types scripts/install-google-workspace-cli.ts",
-    "setup:google": "node --experimental-strip-types scripts/configure-google-workspace-cli.ts",
     "start": "eve start",
     "test": "vitest run",
     "test:workflow-stress": "node --experimental-strip-types scripts/run-workflow-postgres-stress.ts",

@@ -11,6 +11,8 @@ readonly BACKUPS_DIR="${BASE_DIR}/backups"
 readonly GLOBAL_RELEASE_ENV="${BASE_DIR}/release.env"
 readonly CURRENT_MANIFEST="${BASE_DIR}/osinara-deployment.json"
 readonly LOCK_FILE="/run/lock/osinara-production-deploy.lock"
+# Present while a rollback is unfinished (backup.sh); `osinara config`, `features` and `restart` refuse.
+readonly ROLLBACK_JOURNAL="${BASE_DIR}/rollback-in-progress"
 readonly HEALTH_URL="http://127.0.0.1:8082/eve/v1/health"
 readonly HEALTH_ATTEMPTS=60
 readonly HEALTH_INTERVAL_SECONDS=5

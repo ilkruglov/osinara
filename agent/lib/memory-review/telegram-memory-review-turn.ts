@@ -8,10 +8,8 @@
  * - Combined participant sources are deduplicated, chronological, and synchronized in bounded chunks.
  */
 import { AppError } from "../app-error.js";
-import {
-  composeTelegramTurnMessage,
-  type PreparedTelegramGroupTurnContext,
-} from "../telegram-group-turn-context.js";
+import { composeTelegramTurnMessage } from "../telegram-current-message-envelope.js";
+import type { PreparedTelegramGroupTurnContext } from "../telegram-group-turn-context.js";
 import {
   renderTelegramGroupJournalContext,
   type TelegramGroupJournalEntry,

@@ -45,6 +45,7 @@ const EXPECTED_TOOL_MODULES = [
   "manage_body_profile.ts",
   "manage_external_group_schedule.ts",
   "manage_family_invitation.ts",
+  "manage_family_members.ts",
   "manage_food_log.ts",
   "manage_gmail_message.ts",
   "manage_google_workspace_connection.ts",

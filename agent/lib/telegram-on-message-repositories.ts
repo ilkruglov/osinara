@@ -15,6 +15,10 @@ import { conversationRepository } from "./conversation-repository.js";
 import { conversationTimelineRepository } from "./conversation-timeline-repository.js";
 import { currentTimeRepository } from "./current-time-repository.js";
 import { familyRepository, type FamilyRepository } from "./family-repository.js";
+import {
+  telegramFollowUpWindowRepository,
+  type TelegramFollowUpWindowRepository,
+} from "./telegram-follow-up-window.js";
 import { profileProjectionPolicyRepository } from "./profile-projection-policy-repository.js";
 import { proactiveDeliveryRepository } from "./proactive-deliveries/proactive-delivery-repository.js";
 import { prepareSessionHandoff, type SessionHandoffPreparer } from "./sessions/session-handoff.js";
@@ -83,6 +87,8 @@ export interface TelegramMessageRepositories {
     "claimPendingGroupNotice" | "markGroupNoticePresented"
   >;
   family: Pick<FamilyRepository, "claimInvitation">;
+  /** Whether Mia answered this person just now, in a group whose mode continues a conversation. */
+  followUps: Pick<TelegramFollowUpWindowRepository, "answeredRecently">;
   groupContext: { prepare: TelegramGroupTurnContextPreparer };
   hitl: Pick<TelegramHitlApprovalRepository, "authorizeReply">;
   journal: Pick<
@@ -171,6 +177,7 @@ export const productionTelegramMessageRepositories = {
   memoryContext: buildTelegramMemoryContext,
   profilePolicies: profileProjectionPolicyRepository,
   family: familyRepository,
+  followUps: telegramFollowUpWindowRepository,
   groupContext: { prepare: telegramGroupTurnContextPreparer },
   hitl: telegramHitlApprovalRepository,
   journal: telegramGroupJournalRepository,

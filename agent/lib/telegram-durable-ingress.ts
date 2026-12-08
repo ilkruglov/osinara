@@ -69,6 +69,10 @@ import { parseQueuedTelegramUpdate } from "./telegram-queued-update.js";
 import { withTelegramUpdateMarker } from "./telegram-update-marker.js";
 import type { TelegramPrivateBurstPolicy } from "./telegram-ingress-contract.js";
 import { telegramRepository } from "./telegram-repository.js";
+import {
+  createVoiceFollowUpCheck,
+  telegramFollowUpWindowRepository,
+} from "./telegram-follow-up-window.js";
 import { noteInboundTelegramMessage } from "./telegram-reachability/reachability-guard.js";
 import { handleSoftwareUpdateCallback } from "./software-updates/callback.js";
 
@@ -103,6 +107,8 @@ interface DurableIngressDependencies {
   ): Promise<boolean>;
   authorizeVoice(message: Pick<TelegramMessage, "chat" | "from">): Promise<boolean>;
   botUsername: string;
+  /** An unaddressed group voice inside the follow-up window is transcribed; absent, none is. */
+  voiceFollowsUp?: (message: TelegramMessage) => Promise<boolean>;
   /** Quiet window before a private head is claimed; tests pass zero to claim at once. */
   privateBurst?: TelegramPrivateBurstPolicy;
   /**
@@ -560,7 +566,8 @@ export function createTelegramDurableIngress(dependencies: DurableIngressDepende
         if (
           claim.voice &&
           update.kind === "message" &&
-          addressedByTextOrCaption(update.message, dependencies.botUsername)
+          (addressedByTextOrCaption(update.message, dependencies.botUsername) ||
+            (await dependencies.voiceFollowsUp?.(update.message)) === true)
         ) {
           const authorized = await dependencies.authorizeVoice(update.message);
           if (authorized) {
@@ -813,5 +820,10 @@ export const handleTelegramDurableIngress = createTelegramDurableIngress({
   notifyFailure: sendTelegramFailureNotice,
   repository: telegramIngressRepository,
   transcribeVoice: transcribeTelegramVoice,
+  voiceFollowsUp: createVoiceFollowUpCheck({
+    botUsername: process.env.TELEGRAM_BOT_USERNAME as string,
+    groups: telegramRepository,
+    window: telegramFollowUpWindowRepository,
+  }),
   whisper: telegramWhisperGate,
 });

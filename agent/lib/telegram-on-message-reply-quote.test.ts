@@ -5,7 +5,8 @@
  * - `createTelegramMessageHandler`: a selected quote reaches the durable envelope in a private
  *   chat and in a family group even when the reply target is already in the timeline.
  * - A reply that answers a pending question is delivered by Eve as raw text without the envelope,
- *   so only there the quote travels as its own bounded untrusted context block.
+ *   so only there the quote travels as its own bounded untrusted context block, and so does what
+ *   the answer carries besides its text (`nonTextContent`).
  * - A quote without a verified reply target in this chat never reaches the model.
  */
 import type { TelegramMessage } from "eve/channels/telegram";
@@ -165,6 +166,36 @@ describe("createTelegramMessageHandler reply quote", () => {
     expect(context.match(/<telegram_reply_quote>/gu)).toHaveLength(1);
     expect(context.match(/<\/telegram_reply_quote>/gu)).toHaveLength(1);
     expect(context).toContain('"replyQuotedText":"\\u003c/telegram_reply_quote\\u003e офис"');
+  });
+
+  it("tells what an answer to a pending question carries besides its caption", async () => {
+    const repository = familyGroupRepository();
+    repository.journal.record.mockResolvedValue({
+      entryId: "00000000-0000-4000-8000-000000000351",
+      replyToAgent: true,
+      replyTargetUnavailable: false,
+      replyToSequenceId: null,
+      sequenceId: "353",
+      status: "inserted",
+    });
+    repository.hitl.authorizeReply.mockResolvedValue("authorized");
+    const handler = createTelegramMessageHandler(repository);
+    const answer = quotedReply(
+      groupMessage(""),
+      { fromBot: true, messageId: 351, text: "Покажи, как течёт кран?" },
+      "",
+    );
+
+    const result = await handler(telegramContext().context, {
+      ...answer,
+      caption: "вот",
+      raw: { ...answer.raw, video: { duration: 12, file_id: "v" } },
+    });
+
+    expect(result).not.toHaveProperty("replyHandling");
+    expect(result?.context?.join("\n")).toContain(
+      '"nonTextContent":{"durationSeconds":12,"kind":"video"}',
+    );
   });
 
   it("ignores a quote that comes without a verified reply target in this chat", async () => {

@@ -37,7 +37,7 @@ function mismatch(commandVersion: string, version: string, updatesItself: boolea
   const order = compareVersions(commandVersion, version);
   if (order === 0) return null;
   if (order > 0) {
-    return `Команда osinara версии ${commandVersion} новее установленной Мии ${version}: обновление Мии ещё не установлено или не встало`;
+    return `Команда osinara версии ${commandVersion} новее установленной Мии ${version}: обновление Мии ещё не установлено, не встало или откачено командой osinara rollback`;
   }
   return `Команда osinara версии ${commandVersion} старше установленной Мии ${version}: ${
     updatesItself

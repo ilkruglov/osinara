@@ -6,11 +6,20 @@
  * - Destructive/policy actions retain approval while context rotation remains non-destructive.
  * - External status distinguishes configured grants from always-available workspace tools.
  * - Private-mode guidance requires reading status before an uncertain policy replacement.
+ * - Groups Mia was added to but nobody registered are listed with their chat id (plan
+ *   2026-12-08-product-fixes), so the model never guesses it.
  */
 import type { ToolContext } from "eve/tools";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { listStatuses } = vi.hoisted(() => ({ listStatuses: vi.fn() }));
+const { listPending, listStatuses } = vi.hoisted(() => ({
+  listPending: vi.fn(),
+  listStatuses: vi.fn(),
+}));
+
+vi.mock("./telegram-group-join/group-join-repository.js", () => ({
+  groupJoinRepository: { listPending },
+}));
 
 vi.mock("./telegram-group-administration-repository.js", () => ({
   telegramGroupAdministrationRepository: {
@@ -58,6 +67,8 @@ function approvalFor(input: Record<string, unknown>) {
 describe("manage_telegram_group.status", () => {
   beforeEach(() => {
     listStatuses.mockReset();
+    listPending.mockReset();
+    listPending.mockResolvedValue([{ telegramChatId: "-1003", title: "Дача" }]);
     listStatuses.mockResolvedValue([
       {
         memoryReview: false,
@@ -106,9 +117,11 @@ describe("manage_telegram_group.status", () => {
           },
         }),
       ],
+      pendingGroups: [{ telegramChatId: "-1003", title: "Дача" }],
       total: 2,
     });
     expect(listStatuses).toHaveBeenCalledWith({ familyId: "family-1", requestedBy: "owner-1" });
+    expect(listPending).toHaveBeenCalledWith("family-1");
   });
 
   it("ignores known fields that MiniMax materializes for another action", async () => {

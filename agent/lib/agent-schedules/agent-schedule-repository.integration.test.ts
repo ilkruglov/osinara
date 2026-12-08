@@ -434,6 +434,52 @@ describeWithDatabase("agent schedule repositories", () => {
     });
   });
 
+  it("does not start a personal schedule whose author left the family after the claim", async () => {
+    const fixture = await createFixture();
+    const auth = privateAuth(fixture, "member");
+    await agentScheduleRepository.create(auth, {
+      firstRunAt: new Date("2026-07-17T09:00:00.000Z"),
+      operationKey: "removed-author",
+      recurrence: { kind: "once" },
+      scenarioPrompt: "Сделать сводку.",
+      scope: "personal",
+      timezone: "UTC",
+      title: "Сводка",
+      userRequest: "Пришли сводку",
+    });
+    const [claimed] = await agentScheduleDispatchRepository.claimDue({
+      leaseMilliseconds: 300_000,
+      limit: 10,
+      now: new Date("2026-07-17T09:00:01.000Z"),
+    });
+    const prepared = await sessionRepository.prepareTurn({
+      baseContinuationToken: "schedule-member::schedule:removed",
+      kind: "scheduled",
+      telegramForumTopicId: null,
+      familyId: fixture.familyId,
+      groupId: null,
+      now: new Date("2026-07-17T09:00:01.000Z"),
+      scope: "personal",
+      userId: fixture.memberId,
+    });
+    // Removed between the claim and the start (plan 2026-12-08-product-fixes): no model turn.
+    await database().query("DELETE FROM family_memberships WHERE user_id = $1", [fixture.memberId]);
+
+    await expect(
+      agentScheduleDispatchRepository.markDispatchStarted(claimed!, {
+        applicationSessionId: prepared.id,
+      }),
+    ).resolves.toBe(false);
+    const schedule = await database().query<{ last_error_code: string; status: string }>(
+      "SELECT status, last_error_code FROM agent_schedules WHERE id = $1",
+      [claimed!.id],
+    );
+    expect(schedule.rows[0]).toEqual({
+      last_error_code: "AGENT_SCHEDULE_DESTINATION_REVOKED",
+      status: "failed",
+    });
+  });
+
   it("reclaims an expired pre-handoff lease without duplicating the scheduled occurrence", async () => {
     const fixture = await createFixture();
     const auth = privateAuth(fixture, "member");

@@ -16,6 +16,7 @@ import {
   applyModelConfiguration,
   readHostSettings,
 } from "../model-config/controller.ts";
+import { ROLLBACK_JOURNAL_PATH } from "../model-config/production.ts";
 import { ModelConfigError } from "../model-config/errors.ts";
 import { CLI_COMMANDS, runCli } from "./cli.ts";
 import type { CliOperation } from "./cli.ts";
@@ -32,9 +33,17 @@ import { createPublicIpv4Sources, createTelegramGetMe } from "./network-adapters
 import { createOperationalCommands, requireNoArguments } from "./operational-commands.ts";
 import { createProductionHostOperations } from "./production-host-operations.ts";
 import { createInstalledModelConfigDependencies } from "./production-model-config.ts";
-import { createProductionOperationalCommands } from "./production-operational-commands.ts";
+import {
+  assertOperationalHost,
+  createProductionOperationalCommands,
+} from "./production-operational-commands.ts";
 import { createProviderAdapters } from "./provider-adapters.ts";
 import { createReleaseAssetsResolver } from "./release-assets.ts";
+import {
+  rollbackStateOnDisk,
+  runDeployController,
+  runRollbackCommand,
+} from "./rollback-command.ts";
 import { createTerminalPrompts } from "./terminal-prompts.ts";
 import { isAppError } from "../../agent/lib/app-error.js";
 import type { FalImageModelId } from "../../agent/lib/image-generation/fal-image-models.js";
@@ -176,11 +185,35 @@ const operationalCommands = createOperationalCommands(
       ),
   }),
 );
+const rollback: CliOperation = async (args) => {
+  requireNoArguments("rollback", args);
+  assertOperationalHost({
+    gid: process.getgid?.(),
+    platform: process.platform,
+    uid: process.getuid?.(),
+  });
+  const prompts = createTerminalPrompts();
+  try {
+    return await runRollbackCommand({
+      prompts,
+      rollbackState: (backup) =>
+        rollbackStateOnDisk(backup, {
+          backups: "/opt/osinara/backups",
+          journal: ROLLBACK_JOURNAL_PATH,
+        }),
+      runController: runDeployController,
+    });
+  } finally {
+    prompts.close();
+  }
+};
+
 const operations = Object.fromEntries(
   CLI_COMMANDS.map((command) => {
     if (command === "install") return [command, install];
     if (command === "config") return [command, config];
     if (command === "features") return [command, features];
+    if (command === "rollback") return [command, rollback];
     return [command, operationalCommands[command]];
   }),
 );

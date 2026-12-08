@@ -48,6 +48,7 @@ import manageAgentSchedule from "../tools/manage_agent_schedule.js";
 import manageBehaviorPreference from "../tools/manage_behavior_preference.js";
 import manageExternalGroupSchedule from "../tools/manage_external_group_schedule.js";
 import manageFamilyInvitation from "../tools/manage_family_invitation.js";
+import manageFamilyMembers from "../tools/manage_family_members.js";
 import manageGoogleWorkspaceConnection from "../tools/manage_google_workspace_connection.js";
 import manageGmailMessage from "../tools/manage_gmail_message.js";
 import manageMemory from "../tools/manage_memory.js";
@@ -166,6 +167,7 @@ export const PRIVATE_ONLY_TOOLS: ToolMap = {
   list_pending_family_invitations: listPendingFamilyInvitations as unknown as AnyToolDefinition,
   manage_external_group_schedule: manageExternalGroupSchedule as unknown as AnyToolDefinition,
   manage_family_invitation: manageFamilyInvitation as unknown as AnyToolDefinition,
+  manage_family_members: manageFamilyMembers as unknown as AnyToolDefinition,
   manage_profile_projection: manageProfileProjection as unknown as AnyToolDefinition,
   manage_telegram_group: manageTelegramGroup as unknown as AnyToolDefinition,
   notification_settings: notificationSettings as unknown as AnyToolDefinition,

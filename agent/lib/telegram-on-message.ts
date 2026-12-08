@@ -31,7 +31,8 @@ import {
   telegramMessageText,
 } from "./telegram-message-policy.js";
 import { parseExternalGroupToolAllowlist } from "./tool-policy/group-tool-catalog.js";
-import { telegramForumTopicId } from "./telegram-group-message-storage.js";
+import { mayFollowUp } from "./telegram-follow-up-window.js";
+import { telegramForumTopicId, telegramMessageSentAt } from "./telegram-group-message-storage.js";
 import { deliverPendingMemoryThreadNotice } from "./telegram-memory-thread-notice.js";
 import { verifiedTelegramProfileSignals } from "./telegram-profile-subjects.js";
 import { sameTelegramGroupPolicy } from "./telegram-group-policy-snapshot.js";
@@ -90,6 +91,9 @@ export function createTelegramMessageHandler(repositories: TelegramMessageReposi
     if (wasAddressedInSeries(message.raw)) addressed = true;
     const unsupportedGroupSlashCommand =
       message.chat.type !== "private" && isTelegramSlashCommand(routingText);
+    // Mode `all`: a person Mia has just answered goes on without addressing her (plan
+    // 2026-12-08-product-fixes); the model may stay silent on such a turn.
+    let followUpWithoutAddress = false;
     let verifiedReplyRoute: string | undefined;
     let exactReplyRoute: string | undefined;
     let hasResumableReplyRoute = false;
@@ -192,6 +196,27 @@ export function createTelegramMessageHandler(repositories: TelegramMessageReposi
         throw new Error(
           "AGENT_TELEGRAM_TIMELINE_REPLY_ROUTE_MISSING: Для подтверждённого ответа в истории отсутствует Telegram-маршрут",
         );
+      }
+      if (
+        !addressed &&
+        !seriesContext &&
+        !journalDuplicate &&
+        group.messageMode === "all" &&
+        actor.kind === "telegram_user" &&
+        mayFollowUp(message, botUsername) &&
+        // A voice the ingress did not transcribe (its window check failed) has nothing to answer:
+        // the transcript is its text, a caption alone is not what was said.
+        !(Object.hasOwn(message.raw, "voice") && !message.text.trim()) &&
+        (await repositories.followUps.answeredRecently({
+          at: telegramMessageSentAt(message),
+          beforeSequence: inboundTimeline.sequenceId,
+          groupId: group.groupId,
+          messageThreadId: forumTopicId,
+          telegramUserId: actor.id,
+        }))
+      ) {
+        addressed = true;
+        followUpWithoutAddress = true;
       }
       // Authorized family attachment references are retained without waking the model.
       if ((!addressed || seriesContext) && !hasLazyGroupAttachment) {
@@ -388,6 +413,7 @@ export function createTelegramMessageHandler(repositories: TelegramMessageReposi
       dispatchText,
       exactReplyRoute,
       externalAllowlist,
+      followUpWithoutAddress,
       forumTopicId,
       group,
       inboundTimeline,

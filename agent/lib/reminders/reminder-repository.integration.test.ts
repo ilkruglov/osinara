@@ -8,6 +8,7 @@
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 
 import { closeDatabase, database } from "../database.js";
+import { waitForLockWaiters } from "../database-lock.integration-fixtures.js";
 import { reminderDispatchRepository } from "./reminder-dispatch-repository.js";
 import { reminderRepository } from "./reminder-repository.js";
 
@@ -361,6 +362,94 @@ describeWithDatabase("reminder repositories", () => {
       ],
       nextCursor: null,
     });
+  });
+
+  it("does not start a claimed reminder of a person removed from the family meanwhile", async () => {
+    const fixture = await createFixture();
+    const auth = privateAuth(fixture, "member");
+    await reminderRepository.configureNotifications(auth, {
+      quietEnd: null,
+      quietStart: null,
+      timezone: "UTC",
+    });
+    await reminderRepository.create(auth, {
+      content: "Уже не для этой семьи",
+      firstRunAt: new Date("2026-07-12T10:00:00.000Z"),
+      operationKey: "removed-member",
+      recurrence: null,
+      scope: "personal",
+      timezone: "UTC",
+    });
+    const [claimed] = await reminderDispatchRepository.claimDue({
+      leaseMilliseconds: 60_000,
+      limit: 1,
+      now: new Date("2026-07-12T10:00:00.000Z"),
+    });
+    // Removed between the claim and the start of the send (plan 2026-12-08-product-fixes).
+    await database().query("DELETE FROM family_memberships WHERE user_id = $1", [fixture.memberId]);
+
+    await expect(
+      reminderDispatchRepository.markDispatchStarted(claimed!.id, claimed!.leaseToken),
+    ).rejects.toMatchObject({ code: "AGENT_REMINDER_DESTINATION_REVOKED" });
+    const started = await database().query<{ started: boolean }>(
+      "SELECT dispatch_started_at IS NOT NULL AS started FROM reminders WHERE id = $1",
+      [claimed!.id],
+    );
+    expect(started.rows[0]!.started).toBe(false);
+  });
+
+  it("does not start a send under a lease another worker took meanwhile", async () => {
+    const fixture = await createFixture();
+    const auth = privateAuth(fixture, "member");
+    await reminderRepository.configureNotifications(auth, {
+      quietEnd: null,
+      quietStart: null,
+      timezone: "UTC",
+    });
+    await reminderRepository.create(auth, {
+      content: "Только одна отправка",
+      firstRunAt: new Date("2026-07-12T10:00:00.000Z"),
+      operationKey: "lease-race",
+      recurrence: null,
+      scope: "personal",
+      timezone: "UTC",
+    });
+    const [claimed] = await reminderDispatchRepository.claimDue({
+      leaseMilliseconds: 60_000,
+      limit: 1,
+      now: new Date("2026-07-12T10:00:00.000Z"),
+    });
+    // Another worker re-leases the row in a transaction still open when the old start runs.
+    const other = await database().connect();
+    try {
+      await other.query("BEGIN");
+      await other.query("UPDATE reminders SET lease_token = gen_random_uuid() WHERE id = $1", [
+        claimed!.id,
+      ]);
+      const start = reminderDispatchRepository.markDispatchStarted(
+        claimed!.id,
+        claimed!.leaseToken,
+      );
+      // The old start really waits on the re-leased row before the other worker commits.
+      try {
+        await waitForLockWaiters(1);
+      } catch (error) {
+        // No row lock may outlive the test: the next one truncates the table.
+        await other.query("ROLLBACK");
+        await start.catch(() => undefined);
+        throw error;
+      }
+      await other.query("COMMIT");
+
+      await expect(start).rejects.toMatchObject({ code: "AGENT_REMINDER_LEASE_STALE" });
+    } finally {
+      other.release();
+    }
+    const started = await database().query<{ started: boolean }>(
+      "SELECT dispatch_started_at IS NOT NULL AS started FROM reminders WHERE id = $1",
+      [claimed!.id],
+    );
+    expect(started.rows[0]!.started).toBe(false);
   });
 
   it("paginates more than 100 active reminders without duplicates or skipped timestamp ties", async () => {

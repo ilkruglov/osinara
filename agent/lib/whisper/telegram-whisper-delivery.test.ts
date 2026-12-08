@@ -10,7 +10,8 @@
  * - An answer longer than one message keeps its first part and says the rest did not fit: a second
  *   ephemeral message is allowed only to a chat administrator.
  * - A reaction becomes the emoji in the placeholder (an ephemeral message cannot be reacted to).
- * - Silence removes the placeholder.
+ * - Silence removes the placeholder, and so does an answer to an author who lost access meanwhile
+ *   (plan 2026-12-08-product-fixes).
  * - A turn failure is told in the placeholder, but never over an answer already shown.
  * - An edit Telegram did not confirm (5xx, 429, a lost connection) stays recorded for the sweep;
  *   a refusal (4xx) is logged and final; neither is thrown.
@@ -235,6 +236,75 @@ describe("deliverTelegramWhisperCompletion", () => {
     );
 
     expect(api.edit).toHaveBeenCalledExactlyOnceWith(edited("👍"));
+  });
+
+  it("shows nothing to an author who lost access while the answer was prepared", async () => {
+    const { api, dependencies } = setup();
+    const receiverGroup = vi.fn().mockResolvedValue(null);
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+
+    await deliverTelegramWhisperCompletion({ finishReason: "stop", message: "Ответ" }, AUTH, {
+      ...dependencies,
+      receiverGroup,
+    });
+
+    expect(receiverGroup).toHaveBeenCalledExactlyOnceWith(PLACEHOLDER_KEY);
+    expect(api.edit).not.toHaveBeenCalled();
+    expect(api.delete).toHaveBeenCalledExactlyOnceWith(PLACEHOLDER_KEY);
+  });
+
+  it("shows nothing when the chat is now another group than the one the answer was prepared in", async () => {
+    const { api, dependencies } = setup();
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const auth = {
+      current: {
+        attributes: {
+          ...(AUTH as { current: { attributes: Record<string, string> } }).current.attributes,
+          groupId: "group-old",
+        },
+      },
+    } as never;
+
+    await deliverTelegramWhisperCompletion({ finishReason: "stop", message: "Ответ" }, auth, {
+      ...dependencies,
+      receiverGroup: vi.fn().mockResolvedValue("group-new"),
+    });
+
+    expect(api.edit).not.toHaveBeenCalled();
+    expect(api.delete).toHaveBeenCalledExactlyOnceWith(PLACEHOLDER_KEY);
+  });
+
+  it("shows nothing when the turn does not name the group it was prepared in", async () => {
+    const { api, dependencies } = setup();
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+
+    await deliverTelegramWhisperCompletion({ finishReason: "stop", message: "Ответ" }, AUTH, {
+      ...dependencies,
+      receiverGroup: vi.fn().mockResolvedValue("group-1"),
+    });
+
+    expect(api.edit).not.toHaveBeenCalled();
+    expect(api.delete).toHaveBeenCalledExactlyOnceWith(PLACEHOLDER_KEY);
+  });
+
+  it("shows the answer to an author still in the group it was prepared in", async () => {
+    const { api, dependencies } = setup();
+    const auth = {
+      current: {
+        attributes: {
+          ...(AUTH as { current: { attributes: Record<string, string> } }).current.attributes,
+          groupId: "group-1",
+        },
+      },
+    } as never;
+
+    await deliverTelegramWhisperCompletion({ finishReason: "stop", message: "Ответ" }, auth, {
+      ...dependencies,
+      receiverGroup: vi.fn().mockResolvedValue("group-1"),
+    });
+
+    expect(api.edit).toHaveBeenCalledExactlyOnceWith(edited("Ответ"));
+    expect(api.delete).not.toHaveBeenCalled();
   });
 
   it("removes the placeholder when the answer is silence", async () => {

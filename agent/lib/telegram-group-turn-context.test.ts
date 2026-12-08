@@ -22,9 +22,9 @@ import {
   TELEGRAM_GROUP_JOURNAL_RECENT_WINDOW_STUB_CHARACTERS,
 } from "../config.js";
 import type { TelegramGroupJournalEntry } from "./telegram-group-journal-context.js";
+import { currentTelegramMessageText } from "./telegram-current-message-envelope.js";
 import {
   createTelegramGroupTurnContextPreparer,
-  currentTelegramMessageText,
   fitHandoffBlock,
 } from "./telegram-group-turn-context.js";
 

@@ -3,12 +3,11 @@
  *
  * Exports:
  * - `TelegramGroupTurnContextPreparer`: injectable bootstrap/incremental context contract.
- * - `composeTelegramTurnMessage`: joins a controlled timeline and exact current envelope, behind
- *   the handoff of a retired session when a new session opens.
  * - `fitHandoffBlock`: the handoff within what the current message and the timeline leave.
  * - `createTelegramGroupTurnContextPreparer`: composes timeline and session cursor repositories.
  * - `telegramGroupTurnContextPreparer`: production context preparer.
- * - `currentTelegramMessageText`: reads the addressed message back out of the durable envelope.
+ *
+ * The `<current_telegram_message>` envelope itself lives in `telegram-current-message-envelope.ts`.
  */
 import {
   TELEGRAM_GROUP_JOURNAL_CONTEXT_CHARACTERS,
@@ -21,7 +20,6 @@ import {
 import { sliceText } from "./display-text.js";
 import { AppError } from "./app-error.js";
 import { conversationTimelineRepository } from "./conversation-timeline-repository.js";
-import { escapeUntrustedContextJson } from "./untrusted-context-json.js";
 import { groupTimelineCursorRepository } from "./sessions/group-timeline-cursor-repository.js";
 import { sessionHandoffRepository } from "./sessions/session-handoff-repository.js";
 import {
@@ -38,29 +36,20 @@ import {
   telegramGroupJournalRepository,
   type TelegramGroupJournalRepository,
 } from "./telegram-group-journal-repository.js";
-import type { TelegramReplyTargetSnapshot } from "./telegram-reply-target-snapshot.js";
 import { fitReplyParts } from "./telegram-reply-fit.js";
+import {
+  composeTelegramTurnMessage,
+  currentTelegramMessageEnvelope,
+  type CurrentTelegramMessageEnvelopeInput,
+} from "./telegram-current-message-envelope.js";
 
-interface PrepareTelegramGroupTurnContextInput {
+interface PrepareTelegramGroupTurnContextInput extends CurrentTelegramMessageEnvelopeInput {
   applicationSessionId: string;
   attachmentReferenceAccess: TelegramAttachmentReferenceAccess;
   currentEntryId: string;
-  currentSenderDisplayName: string;
-  /** Member tag the group shows next to the sender of this message, if any. */
-  currentSenderTag?: string | null;
-  currentSenderUsername: string | null;
-  currentSequence: string;
   conversationId?: string;
   groupId: string | null;
-  messageText: string;
   messageThreadId: string | null;
-  /** Untrusted fragment the author selected in the reply target, already bounded at ingress. */
-  replyQuotedText?: string | null;
-  replyTargetSnapshot?: TelegramReplyTargetSnapshot | null;
-  replyTargetUnavailable: boolean;
-  replyToSequenceId: string | null;
-  /** Earlier messages of the same author answered by this turn (see `telegram-message-series.ts`). */
-  seriesSequenceIds?: readonly string[];
   /** IANA timezone for timeline stamps; null renders UTC. */
   timezone?: string | null;
 }
@@ -109,8 +98,6 @@ export type TelegramGroupTurnContextPreparer = (
   input: PrepareTelegramGroupTurnContextInput,
 ) => Promise<PreparedTelegramGroupTurnContext>;
 
-const CURRENT_MESSAGE_OPEN_TAG = "<current_telegram_message>";
-const CURRENT_MESSAGE_CLOSE_TAG = "</current_telegram_message>";
 const HANDOFF_OPEN_TAG = "<previous_context_summary>";
 const HANDOFF_CLOSE_TAG = "</previous_context_summary>";
 const HANDOFF_NOTICE =
@@ -119,7 +106,6 @@ const HANDOFF_NOTICE =
 const HANDOFF_TIMELINE_RESERVE = 2_000;
 /** Below this many characters of text a handoff says nothing useful and waits for the next turn. */
 const HANDOFF_MIN_TEXT_CHARACTERS = 300;
-const TURN_MESSAGE_ERROR_CODE = "AGENT_TELEGRAM_TURN_MESSAGE_INVALID";
 const CURRENT_TIMELINE_ENTRY_COUNT = 1;
 // Per-entry render overhead (sequence, kind, name, time, quotes) on top of the text itself.
 const RECENT_WINDOW_ENTRY_OVERHEAD = 80;
@@ -212,102 +198,6 @@ function mergeTimelineEntries(
   return [...bySequence.values()].sort((left, right) =>
     BigInt(left.sequenceId) < BigInt(right.sequenceId) ? -1 : 1,
   );
-}
-
-function turnMessageError(reason: string, detail?: string): AppError {
-  // The exact failure stays in logs; the caller only needs the stable contract error.
-  console.error(
-    JSON.stringify({
-      code: TURN_MESSAGE_ERROR_CODE,
-      reason,
-      ...(detail === undefined ? {} : { detail }),
-    }),
-  );
-  return new AppError(
-    TURN_MESSAGE_ERROR_CODE,
-    "Не удалось прочитать текущее сообщение группы. Отправьте сообщение ещё раз",
-  );
-}
-
-function currentTelegramMessageEnvelope(
-  input: Pick<
-    PrepareTelegramGroupTurnContextInput,
-    | "currentSenderDisplayName"
-    | "currentSenderTag"
-    | "currentSenderUsername"
-    | "currentSequence"
-    | "messageText"
-    | "replyQuotedText"
-    | "replyTargetSnapshot"
-    | "replyTargetUnavailable"
-    | "replyToSequenceId"
-    | "seriesSequenceIds"
-  >,
-): string {
-  const snapshotConflict =
-    input.replyTargetSnapshot !== null &&
-    input.replyTargetSnapshot !== undefined &&
-    (!input.replyTargetUnavailable || input.replyToSequenceId !== null);
-  if ((input.replyTargetUnavailable && input.replyToSequenceId !== null) || snapshotConflict) {
-    throw turnMessageError("reply_metadata_conflict");
-  }
-  // The exact envelope is retained as trusted composition metadata without Telegram identifiers.
-  const currentMessage = escapeUntrustedContextJson({
-    sourceSequence: input.currentSequence,
-    senderDisplayName: input.currentSenderDisplayName,
-    ...(input.currentSenderTag ? { senderTag: input.currentSenderTag } : {}),
-    senderUsername: input.currentSenderUsername,
-    ...(input.replyTargetSnapshot
-      ? { replyTargetSnapshot: input.replyTargetSnapshot }
-      : input.replyTargetUnavailable
-        ? { replyTargetUnavailable: true }
-        : {}),
-    ...(input.replyToSequenceId === null ? {} : { replyToSequenceId: input.replyToSequenceId }),
-    // Kept apart from the snapshot: the selection matters whether or not the target is in the
-    // timeline, and one field means one copy of it in front of the model.
-    ...(input.replyQuotedText ? { replyQuotedText: input.replyQuotedText } : {}),
-    ...(input.seriesSequenceIds && input.seriesSequenceIds.length > 0
-      ? { earlierMessagesInSeries: [...input.seriesSequenceIds] }
-      : {}),
-    text: input.messageText,
-  });
-  return `${CURRENT_MESSAGE_OPEN_TAG}\n${currentMessage}\n${CURRENT_MESSAGE_CLOSE_TAG}`;
-}
-
-export function composeTelegramTurnMessage(
-  timeline: string | null,
-  currentMessageEnvelope: string,
-  handoffBlock: string | null = null,
-): string {
-  return [handoffBlock, timeline, currentMessageEnvelope]
-    .filter((part): part is string => part !== null)
-    .join("\n\n");
-}
-
-/**
- * Reads the addressed message text back out of an envelope this module produced. Participant text
- * inside the envelope has its markup escaped, so the delimiters are unambiguous and a malformed
- * payload means the durable turn input is corrupt rather than merely unusual.
- */
-export function currentTelegramMessageText(durableMessage: string): string {
-  const opening = durableMessage.lastIndexOf(CURRENT_MESSAGE_OPEN_TAG);
-  const closing = durableMessage.lastIndexOf(CURRENT_MESSAGE_CLOSE_TAG);
-  if (opening < 0 || closing <= opening) throw turnMessageError("envelope_missing");
-
-  const payload = durableMessage.slice(opening + CURRENT_MESSAGE_OPEN_TAG.length, closing).trim();
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(payload);
-  } catch (error) {
-    throw turnMessageError(
-      "envelope_unparsable",
-      error instanceof Error ? error.message : String(error),
-    );
-  }
-
-  const text = (parsed as { text?: unknown } | null)?.text;
-  if (typeof text !== "string") throw turnMessageError("text_missing");
-  return text;
 }
 
 export function createTelegramGroupTurnContextPreparer(

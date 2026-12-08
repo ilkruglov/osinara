@@ -17,6 +17,7 @@ export const CLI_COMMANDS = [
   "doctor",
   "logs",
   "restart",
+  "rollback",
   "owner-bootstrap",
 ] as const;
 
@@ -37,6 +38,7 @@ const HELP = [
   "  osinara doctor           права файлов, конфиги Compose, здоровье, версии команды и релиза",
   "  osinara logs [N]         последние N строк логов каждого сервиса, от 1 до 200, по умолчанию 100",
   "  osinara restart          пересоздать контейнеры и проверить здоровье",
+  "  osinara rollback         вернуть сервер к копии перед последним обновлением",
   "  osinara config           модель, глубина рассуждения, ключи DeepSeek и Groq",
   "  osinara features         картинки, Google, Browserless, виджеты, карточки собеседников",
   "  osinara owner-bootstrap  новая ссылка владельца, пока владельца нет",
