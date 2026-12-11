@@ -92,7 +92,7 @@ export function createTelegramMessageHandler(repositories: TelegramMessageReposi
     const unsupportedGroupSlashCommand =
       message.chat.type !== "private" && isTelegramSlashCommand(routingText);
     // Mode `all`: a person Mia has just answered goes on without addressing her (plan
-    // 2026-12-08-product-fixes); the model may stay silent on such a turn.
+    // 2026-12-08-product-fixes); what she does with such a turn is in `GROUP_ADDRESSING_RULES`.
     let followUpWithoutAddress = false;
     let verifiedReplyRoute: string | undefined;
     let exactReplyRoute: string | undefined;
@@ -402,6 +402,14 @@ export function createTelegramMessageHandler(repositories: TelegramMessageReposi
         await repositories.profilePolicies.markGroupNoticePresented({
           deliveryToken: policyNotice.deliveryToken,
           noticeRef: policyNotice.noticeRef,
+        });
+      }
+      // The window's limit of answers in a row counts these marks: how the person started this
+      // turn is known here and cannot be read back from the journal text (plan 2026-12-11).
+      if (actor.kind === "telegram_user") {
+        await repositories.followUps.markTurn({
+          address: followUpWithoutAddress ? "follow_up" : "addressed",
+          entryId: inboundTimeline.entryId,
         });
       }
     }

@@ -10,8 +10,9 @@
  *
  * Key constructs:
  * - `followUpWithoutAddress`: the person did not address Mia but wrote soon after her answer to
- *   them in a group whose mode continues a conversation (`telegram-follow-up-window.ts`); the
- *   addressing rules tell the model it may stay silent (plan 2026-12-08-product-fixes).
+ *   them in a group whose mode continues a conversation (`telegram-follow-up-window.ts`); what
+ *   she does with such a turn is in `GROUP_ADDRESSING_RULES` (plans 2026-12-08-product-fixes and
+ *   2026-12-11-window-silence-and-search).
  * - `nonTextContent`: what a message carries besides text (`telegram-non-text-content.ts`); Eve
  *   reads only text and captions, so a sticker or a poll was an empty message to the model.
  */

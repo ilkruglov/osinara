@@ -88,7 +88,7 @@ export interface TelegramMessageRepositories {
   >;
   family: Pick<FamilyRepository, "claimInvitation">;
   /** Whether Mia answered this person just now, in a group whose mode continues a conversation. */
-  followUps: Pick<TelegramFollowUpWindowRepository, "answeredRecently">;
+  followUps: TelegramFollowUpWindowRepository;
   groupContext: { prepare: TelegramGroupTurnContextPreparer };
   hitl: Pick<TelegramHitlApprovalRepository, "authorizeReply">;
   journal: Pick<

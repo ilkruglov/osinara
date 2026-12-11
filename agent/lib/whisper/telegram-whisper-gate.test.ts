@@ -10,12 +10,13 @@
  * - An accepted whisper gets a placeholder at once, in the command's topic; the marker names it, and
  *   the placeholder is recorded with its update before anything is queued. A placeholder that could
  *   not be recorded is removed and the webhook fails, so Telegram delivers the update again.
- * - A placeholder Telegram refused (the 15-second window passed) queues nothing.
+ * - A placeholder Telegram refused (the 15-second window passed) queues nothing and is logged with
+ *   the chat, the update, how old the command was and the skeleton of its message, nothing said.
  * - Closing records the placeholder as closed and removes it; a placeholder with no record is still
  *   removed; a refusal never throws.
  */
 import type { TelegramMessage } from "eve/channels/telegram";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { RegisteredGroup } from "../family-access.js";
 import {
@@ -87,6 +88,11 @@ function gate(
 }
 
 describe("createTelegramWhisperGate", () => {
+  // Each test reads only its own console calls.
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it("answers a family member at once with a placeholder in the command's topic", async () => {
     const { api, gate: whisperGate, store } = gate();
 
@@ -186,16 +192,51 @@ describe("createTelegramWhisperGate", () => {
     expect(api.reply).not.toHaveBeenCalled();
   });
 
-  it("queues nothing when Telegram refused the placeholder", async () => {
+  it("queues nothing when Telegram refused the placeholder, and says which whisper it was", async () => {
     const { gate: whisperGate } = gate({
       send: {
-        body: { description: "Bad Request: message to be replied not found" },
+        body: { description: "Bad Request: REPLY_TO_INVALID" },
         ok: false,
         status: 400,
       },
     });
+    const logged = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const message = whisper();
+    vi.spyOn(Date, "now").mockReturnValue(1_700_000_012_000);
+    await expect(
+      whisperGate.open(
+        {
+          ...message,
+          // The topic flag without a thread id: Telegram never sends it, the log must not mind.
+          raw: {
+            ...message.raw,
+            date: 1_700_000_000,
+            is_topic_message: true,
+            reply_to_message: { message_id: 40, text: "вопрос" },
+          },
+        },
+        "5001",
+      ),
+    ).resolves.toBeNull();
 
-    await expect(whisperGate.open(whisper(), "5001")).resolves.toBeNull();
+    expect(logged).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(logged.mock.calls[0]?.[0]))).toEqual({
+      ageSeconds: 12,
+      chatId: "-1001",
+      code: "AGENT_TELEGRAM_WHISPER_PLACEHOLDER_FAILED",
+      message: {
+        date: 1_700_000_000,
+        ephemeral_message_id: 7,
+        is_topic_message: true,
+        message_id: 0,
+        reply_to_message: { message_id: 40, text: "text:6" },
+        text: "text:20",
+      },
+      providerDescription: "Bad Request: REPLY_TO_INVALID",
+      providerStatus: 400,
+      receiverUserId: "101",
+      updateId: "5001",
+    });
   });
 
   it("records the placeholder as closed, removes it and swallows a refusal", async () => {

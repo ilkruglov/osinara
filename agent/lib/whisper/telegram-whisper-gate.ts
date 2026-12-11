@@ -27,7 +27,11 @@ import {
   sendTelegramWhisperReply,
   type TelegramWhisperSendResult,
 } from "./telegram-whisper-api.js";
-import { parseTelegramWhisperCommand, type TelegramWhisperMarker } from "./telegram-whisper.js";
+import {
+  parseTelegramWhisperCommand,
+  telegramMessageSkeleton,
+  type TelegramWhisperMarker,
+} from "./telegram-whisper.js";
 import {
   whisperPlaceholderRepository,
   type WhisperPlaceholderKey,
@@ -123,11 +127,20 @@ export function createTelegramWhisperGate(dependencies: {
       });
       if (!placeholder.ok) {
         // Past the window there is no way to answer this whisper; nothing is queued for it.
+        // Which whisper, how late and its whole shape: the reason Telegram gives
+        // (`REPLY_TO_INVALID` on 10 December 2026) does not say.
+        const date = message.raw.date;
         console.warn(
           JSON.stringify({
+            // Without a date the field is left out: JSON drops an undefined one.
+            ageSeconds: typeof date === "number" ? Math.round(Date.now() / 1000 - date) : undefined,
+            chatId: message.chat.id,
             code: "AGENT_TELEGRAM_WHISPER_PLACEHOLDER_FAILED",
             providerDescription: telegramProviderDescription(placeholder.body),
             providerStatus: placeholder.status,
+            receiverUserId: command.receiverUserId,
+            message: telegramMessageSkeleton(message.raw),
+            updateId,
           }),
         );
         return null;

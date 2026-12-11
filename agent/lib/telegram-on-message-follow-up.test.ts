@@ -7,16 +7,21 @@
  *   turn marked `followUpWithoutAddress` only when she answered this person in the window; a reply
  *   to someone else, a mention of someone else, another bot, an addressed message and the
  *   addressed-only mode never look for the window.
+ * - Every group turn a person starts is marked on its journal row as `addressed` or `follow_up`
+ *   (the window's limit of answers in a row counts these marks); a message that starts no turn
+ *   is not marked.
  */
 import type { TelegramMessage } from "eve/channels/telegram";
 import { describe, expect, it } from "vitest";
 
 import {
   BOT_USERNAME,
+  JOURNAL_ENTRY_ID,
   groupMessage,
   repositories,
   telegramContext,
 } from "./telegram-on-message.test-fixtures.js";
+import { TELEGRAM_SERIES_MARKER_KEY } from "./telegram-message-series.js";
 import { createTelegramMessageHandler } from "./telegram-on-message.js";
 
 function inGroup(
@@ -53,6 +58,10 @@ describe("follow-up window", () => {
     expect(repository.groupContext.prepare).toHaveBeenCalledWith(
       expect.objectContaining({ followUpWithoutAddress: true }),
     );
+    expect(repository.followUps.markTurn).toHaveBeenCalledExactlyOnceWith({
+      address: "follow_up",
+      entryId: JOURNAL_ENTRY_ID,
+    });
     expect(result).not.toBeNull();
   });
 
@@ -64,6 +73,7 @@ describe("follow-up window", () => {
 
     expect(result).toBeNull();
     expect(repository.groupContext.prepare).not.toHaveBeenCalled();
+    expect(repository.followUps.markTurn).not.toHaveBeenCalled();
     expect(repository.memoryReview.observePassiveMessage).toHaveBeenCalledTimes(1);
   });
 
@@ -207,6 +217,32 @@ describe("follow-up window", () => {
     );
   });
 
+  it("marks a series as addressed when an earlier message of it called Mia", async () => {
+    const repository = inGroup("all");
+    // The window would be open: the mark must come from the series, not from this text.
+    repository.followUps.answeredRecently.mockResolvedValue(true);
+    const handler = createTelegramMessageHandler(repository);
+    const last = groupMessage("какие заводы стоят?");
+
+    await handler(telegramContext().context, {
+      ...last,
+      raw: {
+        ...last.raw,
+        [TELEGRAM_SERIES_MARKER_KEY]: {
+          addressed: true,
+          earlierUpdateIds: [],
+          role: "current",
+          telegramMessageIds: ["41"],
+        },
+      },
+    });
+
+    expect(repository.followUps.markTurn).toHaveBeenCalledExactlyOnceWith({
+      address: "addressed",
+      entryId: JOURNAL_ENTRY_ID,
+    });
+  });
+
   it("keeps the addressed-only mode as it was", async () => {
     const repository = inGroup("addressed_only");
     repository.followUps.answeredRecently.mockResolvedValue(true);
@@ -228,5 +264,9 @@ describe("follow-up window", () => {
     expect(repository.groupContext.prepare).toHaveBeenCalledWith(
       expect.not.objectContaining({ followUpWithoutAddress: true }),
     );
+    expect(repository.followUps.markTurn).toHaveBeenCalledExactlyOnceWith({
+      address: "addressed",
+      entryId: JOURNAL_ENTRY_ID,
+    });
   });
 });

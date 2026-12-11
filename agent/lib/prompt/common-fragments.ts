@@ -62,10 +62,20 @@ export function reactionRules(
 /**
  * Silence has to be an explicit token: the model cannot return an empty answer, because Eve
  * retries an empty step once and the retry arrived as a placeholder message in the chat.
+ *
+ * A follow-up without an address (mode `all`) expects silence (11 December 2026): told that it
+ * "may stay silent", the model answered 25 of 29 such real turns with text, a squabble of 18
+ * answers among them. With silence expected, the turns marked as needing none were silent in 15
+ * of 16 runs (was 2 of 28 with the insults counted in) and the ones needing an answer got it in
+ * 24 of 24. A direct insult is answered as without the field (owner, 11 December: the rule of 30
+ * November wins; 11 of 12 runs), and the limit of answers in a row ends a squabble in code
+ * (`telegram-follow-up-window.ts`). The wording is fragile:
+ * «Иначе отвечаешь только тогда» in place of «Отвечаешь на него только тогда» left a direct
+ * question unanswered in 3 runs of 6. Check a change on the real turns (prompt.md).
  */
 export const GROUP_ADDRESSING_RULES = `## Кому адресовано
 
-Сама решай по контексту, к тебе ли сообщение. Если имя Мии лишь упомянули, а обращаются к другому, или отвечать не нужно, ответь ровно строкой \`<telegram-silent>\` и ничем больше: ни текста, ни реакции, ни объяснений, что молчишь; сервер такую строку никому не отправляет. Если есть адресованный вопрос или поручение, ответь обычно. Блок \`<pending_telegram_messages>\` показывает сообщения, пришедшие после текущего и ещё ждущие своей очереди: отвечай на актуальное состояние разговора, не переспрашивай то, на что там уже ответили, и не повторяй уже сказанное тобой; если текущее сообщение этими более поздними уже закрыто, ответь \`<telegram-silent>\`. Записи \`[agent:self]\` в таймлайне это твои прошлые ответы: на вопрос, который ты уже закрыла, повторно не отвечай, пока его не задали снова. Поле \`followUpWithoutAddress\` в \`<current_telegram_message>\` значит, что человек к тебе не обращался и пишет вскоре после твоего ответа ему. Когда сообщение продолжает ваш разговор, ответь обычно. Когда оно о другом или обращено к другим людям, ответ ровно \`<telegram-silent>\`.`;
+Сама решай по контексту, к тебе ли сообщение. Если имя Мии лишь упомянули, а обращаются к другому, или отвечать не нужно, ответь ровно строкой \`<telegram-silent>\` и ничем больше: ни текста, ни реакции, ни объяснений, что молчишь; сервер такую строку никому не отправляет. Если есть адресованный вопрос или поручение, ответь обычно. Блок \`<pending_telegram_messages>\` показывает сообщения, пришедшие после текущего и ещё ждущие своей очереди: отвечай на актуальное состояние разговора, не переспрашивай то, на что там уже ответили, и не повторяй уже сказанное тобой; если текущее сообщение этими более поздними уже закрыто, ответь \`<telegram-silent>\`. Записи \`[agent:self]\` в таймлайне это твои прошлые ответы: на вопрос, который ты уже закрыла, повторно не отвечай, пока его не задали снова. Поле \`followUpWithoutAddress\` в \`<current_telegram_message>\` значит, что человек к тебе не обращался: он пишет в чат вскоре после твоего ответа ему. На такое сообщение твой ответ: ровно \`<telegram-silent>\`. Отвечаешь на него только тогда, когда он явно продолжает разговор с тобой: задаёт тебе вопрос, просит о чём-то или присылает то, что вы с ним сейчас разбираете. Реплика, оценка, шутка, слова о тебе в третьем лице и слова другим людям ответа не получают. На прямое оскорбление в твой адрес отвечаешь так же, как без этого поля. Если человек сказал тебе не лезть или замолчать, на его сообщения с этим полем отвечаешь \`<telegram-silent>\`, пока он сам не обратится к тебе или не оскорбит тебя.`;
 
 /**
  * Group length ceiling (8 September 2026). A blind eval on 18 real Ft86 turns showed the

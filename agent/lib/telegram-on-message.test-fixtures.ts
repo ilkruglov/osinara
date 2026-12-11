@@ -3,6 +3,7 @@
  *
  * Exports:
  * - `BOT_USERNAME`: stable bot identity used by dispatch tests.
+ * - `JOURNAL_ENTRY_ID`: the journal row the journal double gives a recorded group message.
  * - `privateMessage` and `groupMessage`: minimal parsed Eve Telegram messages.
  * - `telegramContext`: Telegram channel context with an observable sender.
  * - `repositories`: isolated application repository doubles for message-handler tests.
@@ -19,6 +20,8 @@ import type { TurnDocumentSource, TurnDocuments } from "./attachments/telegram-t
 import type { TurnImageSource, TurnImages } from "./attachments/telegram-turn-images.js";
 
 export const BOT_USERNAME = "osinara_bot";
+/** The journal row every recorded group message gets in these tests. */
+export const JOURNAL_ENTRY_ID = "00000000-0000-4000-8000-000000000010";
 
 export function privateMessage(text: string): TelegramMessage {
   return {
@@ -115,6 +118,7 @@ export function repositories() {
       claimInvitation: vi.fn(),
     },
     followUps: {
+      markTurn: vi.fn().mockResolvedValue(undefined),
       answeredRecently: vi.fn().mockResolvedValue(false),
     },
     groupContext: {
@@ -133,7 +137,7 @@ export function repositories() {
       listRecent: vi.fn().mockResolvedValue([]),
       listRecentPage: vi.fn().mockResolvedValue({ entries: [], omittedBeforeSequence: null }),
       record: vi.fn().mockResolvedValue({
-        entryId: "00000000-0000-4000-8000-000000000010",
+        entryId: JOURNAL_ENTRY_ID,
         replyToAgent: false,
         replyTargetUnavailable: false,
         replyToSequenceId: null,

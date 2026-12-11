@@ -7,7 +7,10 @@
  * Key constructs:
  * - An ephemeral message has `message_id` 0, and the group journal and queue are keyed by message
  *   and chat, so nothing ephemeral may reach them: a whisper goes to the lane of its chat and
- *   author, and every other ephemeral message is acknowledged and forgotten.
+ *   author, and every other ephemeral message is acknowledged and forgotten. It is logged as the
+ *   skeleton of the whole message, nothing said (`AGENT_TELEGRAM_EPHEMERAL_DROPPED`): a reply to
+ *   Mia's whisper answer was lost without a trace (8 December 2026), and what Telegram sends for it
+ *   is not documented.
  * - The stored update carries the placeholder the gate sent (and recorded). Telegram redelivers an
  *   update it got no answer for, and the redelivery gets a placeholder of its own; the update is
  *   already queued with the first one, so the repository reports a conflict and the new placeholder
@@ -21,7 +24,25 @@ import type { TelegramMessage } from "eve/channels/telegram";
 import { isAppError } from "../app-error.js";
 import type { TelegramIngressRepository } from "../telegram-ingress-contract.js";
 import type { TelegramWhisperGate } from "./telegram-whisper-gate.js";
-import { telegramWhisperQueueKey, withTelegramWhisperMarker } from "./telegram-whisper.js";
+import {
+  telegramMessageSkeleton,
+  telegramWhisperQueueKey,
+  withTelegramWhisperMarker,
+} from "./telegram-whisper.js";
+
+/** The whole shape of what was dropped and the length of what was said, nothing said itself. */
+function logDropped(message: TelegramMessage, raw: Record<string, unknown>, updateId: string) {
+  console.info(
+    JSON.stringify({
+      chatId: message.chat.id,
+      code: "AGENT_TELEGRAM_EPHEMERAL_DROPPED",
+      message: telegramMessageSkeleton(raw.message),
+      // The text as the ingress read it: a caption and a rich message count too.
+      textLength: Array.from(`${message.text}${message.caption}`).length,
+      updateId,
+    }),
+  );
+}
 
 export async function acceptTelegramEphemeralMessage(input: {
   enqueue: TelegramIngressRepository["enqueue"];
@@ -31,7 +52,10 @@ export async function acceptTelegramEphemeralMessage(input: {
   updateId: string;
 }): Promise<"dropped" | "queued"> {
   const marker = input.gate ? await input.gate.open(input.message, input.updateId) : null;
-  if (!marker) return "dropped";
+  if (!marker) {
+    logDropped(input.message, input.raw, input.updateId);
+    return "dropped";
+  }
   try {
     const status = await input.enqueue({
       continuationKey: telegramWhisperQueueKey(input.message.chat.id, marker.receiverUserId),

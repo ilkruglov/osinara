@@ -63,14 +63,18 @@ const PRIVATE_CHARACTER_BUDGET = 17_000;
 // same search_image rule (19 427).
 // +300 on 8 December 2026: a follow-up without an address in mode `all` (plan
 // 2026-12-08-product-fixes) is answered when it continues the conversation, else silence (19 706).
-const FAMILY_CHARACTER_BUDGET = 19_800;
+// +400 on 11 December 2026: silence is the expected answer to such a follow-up, with the cases that
+// do get an answer spelled out, a direct insult among them (plan
+// 2026-12-11-window-silence-and-search; measured 20 126).
+const FAMILY_CHARACTER_BUDGET = 20_200;
 // Raised by 400 on 6 September 2026 for the addressing section with the explicit silence directive,
 // then by 2 200 on 7 September for the participants section ported from upstream v0.21.2: opinions
 // about behaviour on request, comparisons by a stated criterion, no diagnoses, no template refusal,
 // then by 200 the same day for the rule not to re-answer a closed question, then by 200 on
 // 8 September for the group length ceiling and by 100 for the mandatory used-memory directive.
 // +1 000 on 16 October 2026: the character section, where one swear word answers a direct insult.
-const EXTERNAL_CHARACTER_BUDGET = 15_100;
+// +400 on 11 December 2026: the same follow-up rule (measured 15 454).
+const EXTERNAL_CHARACTER_BUDGET = 15_500;
 // Raised by 400 on 5 September 2026 for the memory policy: the used-memory directive and the
 // selection criterion with the discussion-summary slot, then by 400 on 6 September for the
 // addressing section with the explicit silence directive, then by 2 200 on 7 September for the
@@ -92,7 +96,9 @@ const EXTERNAL_CHARACTER_BUDGET = 15_100;
 // and one not there is not retold from its name (measured 26 829); +200 the same day for the
 // search_image rule, which a group with both the image and the search right gets (26 986).
 // +300 on 8 December 2026: the same follow-up rule of mode `all` (measured 27 358).
-const EXTERNAL_WORST_CASE_CHARACTER_BUDGET = 27_400;
+// +800 on 11 December 2026: the same follow-up rule and the search rule that names the kind of
+// claim (numbers, law, lists, news) and says earlier answers are no source (measured 28 150).
+const EXTERNAL_WORST_CASE_CHARACTER_BUDGET = 28_200;
 // Raised by 300 on 5 September 2026 for the two analyst skill lines in the external grant block,
 // then by 600 the same day for the memory policy (used-memory directive, selection criterion),
 // then by 300 for the owner's rule on mild, self-invented swearing in the core, then by 300 on

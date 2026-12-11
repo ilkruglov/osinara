@@ -7,6 +7,9 @@
  * - Any other ephemeral message, or a whisper the gate refused, is acknowledged and never queued:
  *   its `message_id` is 0, and the group journal and queue are keyed by message and chat.
  * - Without a configured gate every ephemeral message is dropped.
+ * - A dropped ephemeral message is logged as the skeleton of the whole update message: every field
+ *   at every depth, numbers and flags as they are, each string as its length. Nothing said and no
+ *   name reaches the console; an update of an odd shape is logged and answered like any other.
  * - A redelivered whisper (Telegram retried the webhook) differs only by its new placeholder: the
  *   update is already queued, so the new placeholder is removed and the update acknowledged.
  * - A queue write that failed without a clear answer keeps the placeholder: it may have committed
@@ -122,6 +125,122 @@ describe("durable ingress of ephemeral messages", () => {
 
     expect(response.status).toBe(200);
     expect(repository.enqueue).not.toHaveBeenCalled();
+  });
+
+  /** One dropped ephemeral message: the answer to the webhook and everything written to the console. */
+  async function dropped(message: Record<string, unknown>) {
+    const repository = storage();
+    const whisper = { close: vi.fn(), open: vi.fn().mockResolvedValue(null) };
+    const written: string[] = [];
+    for (const method of ["debug", "error", "info", "log", "trace", "warn"] as const) {
+      vi.spyOn(console, method).mockImplementation((...parts: unknown[]) => {
+        // Objects are written out too: a text hidden in one must not pass as "[object Object]".
+        written.push(
+          parts.map((part) => (typeof part === "string" ? part : JSON.stringify(part))).join(" "),
+        );
+      });
+    }
+    let response: Response;
+    try {
+      response = await ingress(
+        repository,
+        whisper,
+      )(
+        verified({
+          message: {
+            chat: { id: -1001, title: "Группа", type: "supergroup" },
+            date: 1_700_000_000,
+            ephemeral_message_id: 9,
+            from: { first_name: "Антон", id: 202, is_bot: false },
+            message_id: 0,
+            ...message,
+          },
+          update_id: 2002,
+        }),
+      );
+    } finally {
+      vi.restoreAllMocks();
+    }
+    const line: unknown = JSON.parse(
+      written.find((entry) => entry.includes("AGENT_TELEGRAM_EPHEMERAL_DROPPED")) ?? "null",
+    );
+    return { line, status: response.status, written: written.join("\n") };
+  }
+
+  it("logs the skeleton of a dropped ephemeral message: every field, no text", async () => {
+    const { line, status, written } = await dropped({
+      reply_to_message: {
+        chat: { id: -1001, title: "Группа", type: "supergroup" },
+        date: 1_699_999_990,
+        ephemeral_message_id: 31,
+        from: { first_name: "Мия", id: 9, is_bot: true, username: "osinara_bot" },
+        message_id: 0,
+        sender_chat: { id: -1001783, title: "Канал", type: "channel" },
+        text: "Сводка за день",
+      },
+      text: "а оформи блоками",
+    });
+
+    expect(status).toBe(200);
+    expect(line).toEqual({
+      chatId: "-1001",
+      code: "AGENT_TELEGRAM_EPHEMERAL_DROPPED",
+      message: {
+        chat: { id: -1001, title: "text:6", type: "text:10" },
+        date: 1_700_000_000,
+        ephemeral_message_id: 9,
+        from: { first_name: "text:5", id: 202, is_bot: false },
+        message_id: 0,
+        reply_to_message: {
+          chat: { id: -1001, title: "text:6", type: "text:10" },
+          date: 1_699_999_990,
+          ephemeral_message_id: 31,
+          from: { first_name: "text:3", id: 9, is_bot: true, username: "text:11" },
+          message_id: 0,
+          sender_chat: { id: -1001783, title: "text:5", type: "text:7" },
+          text: "text:14",
+        },
+        text: "text:16",
+      },
+      textLength: 16,
+      updateId: "2002",
+    });
+    // Nothing written anywhere carries what was said or who said it.
+    expect(written).not.toMatch(/оформи|Сводка|Антон|Мия|Канал|osinara_bot/u);
+  });
+
+  it("counts a caption and the text of a rich message as text", async () => {
+    const captioned = await dropped({
+      caption: "привет",
+      photo: [{ file_id: "p", file_unique_id: "u", height: 1, width: 1 }],
+    });
+    expect(captioned.line).toMatchObject({ textLength: 6 });
+
+    const rich = await dropped({
+      rich_message: { blocks: [{ text: "привет 🦆", type: "paragraph" }] },
+    });
+    expect(rich.line).toMatchObject({ textLength: 8 });
+    expect(rich.written).not.toContain("привет");
+  });
+
+  it("logs an update of an odd shape and still answers the webhook", async () => {
+    // The topic flag without a thread id, an empty external quote, a reply reference without a
+    // chat: none of them is a shape Telegram documents, and none may fail the webhook.
+    const { line, status } = await dropped({
+      external_reply: null,
+      is_topic_message: true,
+      reply_to_message: { ephemeral_message_id: 31, from: { id: 303, is_bot: false } },
+      text: "а оформи блоками",
+    });
+
+    expect(status).toBe(200);
+    expect(line).toMatchObject({
+      message: {
+        external_reply: null,
+        is_topic_message: true,
+        reply_to_message: { ephemeral_message_id: 31, from: { id: 303, is_bot: false } },
+      },
+    });
   });
 
   it("drops every ephemeral message when no gate is configured", async () => {

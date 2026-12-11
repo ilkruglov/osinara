@@ -5,6 +5,8 @@
  * - `TELEGRAM_WHISPER_BOT_COMMAND`: the ephemeral command declared for all group chats.
  * - `parseTelegramWhisperCommand`: an ephemeral `/whisper` from a person in a group, or null.
  * - `isTelegramEphemeralMessage`: any message Telegram shows to one person only.
+ * - `telegramMessageSkeleton`: the shape of an update message without anything said, for the
+ *   diagnostic logs.
  * - `withTelegramWhisperMarker` / `readTelegramWhisperMarker`: the placeholder the ingress sent,
  *   carried in the stored update to the turn.
  * - `telegramWhisperQueueKey`, `telegramWhisperContinuationToken`: the whisper's own FIFO and session.
@@ -54,6 +56,31 @@ function positiveId(value: unknown): number | null {
 
 export function isTelegramEphemeralMessage(raw: Record<string, unknown>): boolean {
   return raw.ephemeral_message_id !== undefined && raw.ephemeral_message_id !== null;
+}
+
+const SKELETON_DEPTH = 8;
+const SKELETON_ITEMS = 20;
+
+/**
+ * A value of a Telegram update with everything said taken out: field names at every depth,
+ * numbers, flags and nulls as they are, each string as `text:<its length>`. What Telegram sends
+ * for a reply to an ephemeral message is not documented, and three hand-picked descriptions of it
+ * each missed a shape (a topic's root, a quote from another chat, a channel's post): the whole
+ * shape is logged instead. Never throws on any JSON value.
+ */
+export function telegramMessageSkeleton(value: unknown, depth = 0): unknown {
+  if (typeof value === "string") return `text:${Array.from(value).length}`;
+  if (value === null || typeof value === "number" || typeof value === "boolean") return value;
+  if (depth >= SKELETON_DEPTH) return "deeper";
+  if (Array.isArray(value)) {
+    return value.slice(0, SKELETON_ITEMS).map((item) => telegramMessageSkeleton(item, depth + 1));
+  }
+  if (typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, field]) => [key, telegramMessageSkeleton(field, depth + 1)]),
+    );
+  }
+  return typeof value;
 }
 
 export function parseTelegramWhisperCommand(
