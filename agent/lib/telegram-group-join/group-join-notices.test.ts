@@ -54,7 +54,10 @@ describe("createGroupJoinRecorder", () => {
       joinedAt: new Date(1_700_000_000_000),
       title: "Дача",
     });
-    expect(groups.recordLeave).toHaveBeenCalledExactlyOnceWith("-1001");
+    expect(groups.recordLeave).toHaveBeenCalledExactlyOnceWith(
+      "-1001",
+      new Date(1_700_000_000_000),
+    );
   });
 
   it("lets a failed write fail the webhook", async () => {

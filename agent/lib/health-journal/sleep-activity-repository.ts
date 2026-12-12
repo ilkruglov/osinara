@@ -302,15 +302,29 @@ async function importZepp(tx: HealthTransaction, data: ZeppExport, since: string
       sleep.map((night) => night.awakeMin),
     ],
   );
-  const weighIns = await tx.client.query<{ id: string }>(
-    `INSERT INTO health_body_measurements (family_id, owner_user_id, measured_at, local_date, weight_kg,
-       body_fat_pct, source, external_key)
-     SELECT $1, $2, entry.at, (entry.at AT TIME ZONE $3)::date, entry.weight, entry.fat, 'zepp', entry.key
-       FROM unnest($4::timestamptz[], $5::numeric[], $6::numeric[], $9::text[]) AS entry(at, weight, fat, key)
-      WHERE (entry.at AT TIME ZONE $3)::date <= $7::date
-        AND ($8::date IS NULL OR (entry.at AT TIME ZONE $3)::date >= $8::date)
-     ON CONFLICT (owner_user_id, source, external_key) WHERE external_key IS NOT NULL DO NOTHING
-     RETURNING id`,
+  // The kept weigh-ins give the period their days whether or not they were already there: an
+  // export of weigh-ins only used to answer without a period.
+  const weighIns = await tx.client.query<{
+    added: number;
+    first: string | null;
+    last: string | null;
+  }>(
+    `WITH kept AS (
+       SELECT entry.at, (entry.at AT TIME ZONE $3)::date AS local_date, entry.weight, entry.fat, entry.key
+         FROM unnest($4::timestamptz[], $5::numeric[], $6::numeric[], $9::text[]) AS entry(at, weight, fat, key)
+        WHERE (entry.at AT TIME ZONE $3)::date <= $7::date
+          AND ($8::date IS NULL OR (entry.at AT TIME ZONE $3)::date >= $8::date)
+     ), inserted AS (
+       INSERT INTO health_body_measurements (family_id, owner_user_id, measured_at, local_date, weight_kg,
+         body_fat_pct, source, external_key)
+       SELECT $1, $2, kept.at, kept.local_date, kept.weight, kept.fat, 'zepp', kept.key FROM kept
+       ON CONFLICT (owner_user_id, source, external_key) WHERE external_key IS NOT NULL DO NOTHING
+       RETURNING id
+     )
+     SELECT (SELECT count(*)::int FROM inserted) AS added,
+            to_char(min(local_date), 'YYYY-MM-DD') AS first,
+            to_char(max(local_date), 'YYYY-MM-DD') AS last
+       FROM kept`,
     [
       tx.familyId,
       tx.ownerUserId,
@@ -323,6 +337,8 @@ async function importZepp(tx: HealthTransaction, data: ZeppExport, since: string
       weighed.map((entry) => entry.measuredAt),
     ],
   );
+  // An aggregate without groups always answers with one row.
+  const weighedDays = weighIns.rows[0]!;
   const counted = (rows: Array<{ inserted: boolean }>, total: number) => {
     const added = rows.filter((row) => row.inserted).length;
     return { added, kept: total - rows.length, refreshed: rows.length - added };
@@ -330,12 +346,13 @@ async function importZepp(tx: HealthTransaction, data: ZeppExport, since: string
   const dates = [
     ...activity.map((day) => day.date),
     ...sleep.map((night) => night.wakeDate),
+    ...[weighedDays.first, weighedDays.last].filter((date) => typeof date === "string"),
   ].sort();
   return {
     activity: counted(activityResult.rows, activity.length),
     period: dates.length === 0 ? null : { from: dates[0], to: dates.at(-1) },
     sleep: counted(sleepResult.rows, sleep.length),
-    weighIns: { added: weighIns.rowCount ?? 0 },
+    weighIns: { added: weighedDays.added },
   };
 }
 

@@ -319,7 +319,8 @@ export function workoutLoad(
 
 /** Whether `YYYY-MM-DD` names a day that exists: «2026-02-31» and «junk» do not. */
 export function isRealDate(value: string): boolean {
-  if (!/^\d{4}-\d{2}-\d{2}$/u.test(value)) return false;
+  // JavaScript knows a year 0000; PostgreSQL, where the date goes, does not.
+  if (!/^\d{4}-\d{2}-\d{2}$/u.test(value) || value.startsWith("0000-")) return false;
   const time = Date.parse(`${value}T00:00:00Z`);
   return Number.isFinite(time) && new Date(time).toISOString().startsWith(value);
 }

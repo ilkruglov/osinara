@@ -3,7 +3,8 @@
  *
  * Exports:
  * - `dispatchDueOrderWatches`: the minute tick used by the Eve schedule.
- * - `observeOrder`, `sendOrderWatchMessage`: the browser look and the Telegram message of one watch.
+ * - `observeOrder`, `orderMessageReachable`, `sendOrderWatchMessage`: the browser look, the recipient
+ *   check and the Telegram message of one watch.
  *
  * Key constructs:
  * - The order is read through the same clients the tools use, in the sandbox that holds the person's
@@ -35,7 +36,10 @@ import {
 } from "../proactive-deliveries/proactive-delivery-repository.js";
 import { withRequestTimeout } from "../request-signal.js";
 import { unreachableTelegramRecipient } from "../telegram-reachability/reachability-guard.js";
-import { classifyTelegramRecipientFailure } from "../telegram-reachability/recipient-failure.js";
+import {
+  classifyTelegramRecipientFailure,
+  type TelegramRecipientUnreachableReason,
+} from "../telegram-reachability/recipient-failure.js";
 import { TELEGRAM_WIDGETS_ENABLED } from "../telegram-widgets/telegram-widget-availability.js";
 import {
   editTelegramWidgetData,
@@ -137,27 +141,97 @@ async function lookAt(
   }
 }
 
+/** What a status message is sent through; the default is the bot's own Telegram API. */
+export interface OrderMessageTransport {
+  botToken(): string | undefined;
+  call(
+    botToken: string,
+    body: { chat_id: string; text: string },
+  ): Promise<{
+    body: unknown;
+    ok: boolean;
+    status: number;
+  }>;
+  unreachable(chatId: string): Promise<TelegramRecipientUnreachableReason | null>;
+}
+
+const telegramMessageTransport: OrderMessageTransport = {
+  botToken: () => process.env.TELEGRAM_BOT_TOKEN,
+  unreachable: (chatId) => unreachableTelegramRecipient(chatId, "order_watch"),
+  call(botToken, body) {
+    return callTelegramApi({
+      body,
+      botToken,
+      fetch: withRequestTimeout(fetch, TELEGRAM_API_REQUEST_TIMEOUT_MS),
+      method: "sendMessage",
+    });
+  },
+};
+
+/** Transport failures that prove no connection opened, so no request left. */
+const NEVER_CONNECTED = new Set([
+  "EAI_AGAIN",
+  "ECONNREFUSED",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "ENOTFOUND",
+  "UND_ERR_CONNECT_TIMEOUT",
+]);
+
+function neverConnected(error: unknown): boolean {
+  let cause = error;
+  for (let depth = 0; depth < 4 && cause instanceof Error; depth += 1) {
+    const code: unknown = "code" in cause ? cause.code : undefined;
+    if (typeof code === "string" && NEVER_CONNECTED.has(code)) return true;
+    cause = cause.cause;
+  }
+  return false;
+}
+
+/**
+ * Whether the chat is not known to be gone: the dispatcher asks before it keeps a status as told.
+ * Throws when the database cannot tell.
+ */
+export async function orderMessageReachable(
+  watch: Pick<ClaimedOrderWatch, "telegramChatId">,
+  transport: Pick<OrderMessageTransport, "unreachable"> = telegramMessageTransport,
+): Promise<boolean> {
+  return (await transport.unreachable(watch.telegramChatId)) === null;
+}
+
+/**
+ * Sends one status message and says by its failure what happened to it (code review of
+ * 11 December 2026). Nothing was sent when the token is missing, when no connection to Telegram
+ * opened (name resolution, a refused or timed-out connect) or when Telegram answered with a
+ * client error: the dispatcher tells it again. After a server error, a timeout or a connection
+ * that broke once open, Telegram may have taken the message, and it is never told again (a 502
+ * was told twice; a failure before the request counted as told).
+ */
 export async function sendOrderWatchMessage(
-  watch: ClaimedOrderWatch,
+  watch: Pick<ClaimedOrderWatch, "telegramChatId">,
   text: string,
+  transport: OrderMessageTransport = telegramMessageTransport,
 ): Promise<ProactiveDeliveryReceipt> {
-  const gone = await unreachableTelegramRecipient(watch.telegramChatId, "order_watch");
-  if (gone !== null) throw new TelegramRecipientUnreachableError(watch.telegramChatId, gone);
-  const botToken = process.env.TELEGRAM_BOT_TOKEN;
-  if (!botToken)
-    throw new AppError(
-      "AGENT_TELEGRAM_CONFIG_MISSING",
-      "Не задан токен Telegram для сообщений о заказах",
-    );
-  const response = await callTelegramApi({
-    body: { chat_id: watch.telegramChatId, text },
-    botToken,
-    fetch: withRequestTimeout(fetch, TELEGRAM_API_REQUEST_TIMEOUT_MS),
-    method: "sendMessage",
-  });
+  const botToken = transport.botToken();
+  if (!botToken) throw new OrderWatchDeliveryRefusedError("not_started", "bot_token_missing");
+  let response: Awaited<ReturnType<OrderMessageTransport["call"]>>;
+  try {
+    response = await transport.call(botToken, { chat_id: watch.telegramChatId, text });
+  } catch (error) {
+    if (neverConnected(error)) {
+      throw new OrderWatchDeliveryRefusedError("not_started", "telegram_unreachable");
+    }
+    throw error;
+  }
   if (!response.ok) {
     const reason = classifyTelegramRecipientFailure(response.status, response.body);
     if (reason !== null) throw new TelegramRecipientUnreachableError(watch.telegramChatId, reason);
+    if (response.status >= 500) {
+      throw new AppError(
+        "AGENT_ORDER_WATCH_DELIVERY_AMBIGUOUS",
+        `Telegram не подтвердил сообщение о заказе: HTTP ${response.status}`,
+      );
+    }
     throw new OrderWatchDeliveryRefusedError(response.status);
   }
   const sentId = (response.body as { result?: { message_id?: unknown } } | null)?.result
@@ -233,6 +307,7 @@ export const dispatchDueOrderWatches = createOrderWatchDispatcher({
       telegramMessageId: receipt.messageId,
       title: watch.service === "yandex_taxi" ? "Такси" : "Лавка",
     }),
+  reachable: (watch) => orderMessageReachable(watch),
   repository: orderWatchRepository,
   send: sendOrderWatchMessage,
 });

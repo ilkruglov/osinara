@@ -123,6 +123,27 @@ describeWithDatabase("session files", () => {
 
   // Review of part 2: the delay doubled in bigint before it was capped and overflowed at 45 attempts,
   // stopping every later pass of the cleanup on that file.
+  it("counts a session's documents, deleted ones too, through an index", async () => {
+    // Every turn of a session asks this: without an index that covers deleted files the count
+    // read the whole table of every session's uploads.
+    const client = await database().connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("SET LOCAL enable_seqscan = off");
+      const plan = await client.query<{ "QUERY PLAN": string }>(
+        `EXPLAIN SELECT count(*) AS count, min(uploaded_at) AS oldest
+           FROM conversation_session_files
+          WHERE conversation_session_id = '00000000-0000-4000-8000-000000000001'`,
+      );
+      const text = plan.rows.map((row) => row["QUERY PLAN"]).join("\n");
+      expect(text).not.toContain("Seq Scan");
+      expect(text).toContain("conversation_session_files_by_session");
+    } finally {
+      await client.query("ROLLBACK");
+      client.release();
+    }
+  });
+
   it("keeps retrying a file whose deletion has failed many times, once a day", async () => {
     const data = await fixture();
     const first = await turn(data);

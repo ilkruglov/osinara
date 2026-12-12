@@ -151,6 +151,26 @@ describe("parseZeppExport rows", () => {
     ]);
   });
 
+  it("refuses a time that names no real moment, as a damaged file", () => {
+    // 31 February reached the database as a timestamp and failed there with its raw error.
+    const reason = (line: string) => {
+      try {
+        parseZeppExport(buildZip([csv("BODY/BODY_1.csv", [BODY, line])]), null);
+      } catch (error) {
+        return error instanceof ZeppExportError ? error.reason : String(error);
+      }
+      return "no error";
+    };
+    const rest = ",60.5,170.0,20.9,null,null,null,null,null,null";
+
+    expect(reason(`2026-02-31 09:00:00+0000${rest}`)).toBe("corrupt");
+    expect(reason(`2026-13-01 09:00:00+0000${rest}`)).toBe("corrupt");
+    expect(reason(`2026-02-28 24:00:00+0000${rest}`)).toBe("corrupt");
+    expect(reason(`2024-02-29 23:59:59+0000${rest}`)).toBe("no error");
+    // JavaScript knows a year 0000, PostgreSQL does not.
+    expect(reason(`0000-01-01 12:00:00+0000${rest}`)).toBe("corrupt");
+  });
+
   it("refuses a file with a broken required value instead of importing the rest", () => {
     const broken = (files: Array<{ data: Buffer; name: string }>) => {
       try {
@@ -186,6 +206,10 @@ describe("parseZeppExport rows", () => {
       ]),
     ).toBe("corrupt");
     expect(broken([csv("ACTIVITY/ACTIVITY_1.csv", [ACTIVITY, "2026-13-45,100,80,0,1"])])).toBe(
+      "corrupt",
+    );
+    // A year 0000 in a day's own date column: PostgreSQL has no such year.
+    expect(broken([csv("ACTIVITY/ACTIVITY_1.csv", [ACTIVITY, "0000-01-01,100,80,0,1"])])).toBe(
       "corrupt",
     );
     expect(broken([csv("USER/USER_1.csv", ["userId", "1"])])).toBe("no_data");

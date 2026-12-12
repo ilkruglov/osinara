@@ -126,6 +126,27 @@ describeWithDatabase("orderWatchRepository", () => {
     ).find((w) => w.id === first.id)!;
     expect(third).toMatchObject({ failures: 0, lastState: { status: "waiting" } });
 
+    // A refused message after a good look keeps its code and is no failed check of the order.
+    await orderWatchRepository.reschedule(third, {
+      errorCode: "AGENT_BROWSER_TIMEOUT",
+      nextCheckAt: later,
+      state: null,
+    });
+    const failed = (
+      await orderWatchRepository.claimDue({ leaseMilliseconds: 60_000, limit: 50, now: later })
+    ).find((w) => w.id === first.id)!;
+    expect(failed).toMatchObject({ failures: 1 });
+    await orderWatchRepository.reschedule(failed, {
+      errorCode: "AGENT_ORDER_WATCH_DELIVERY_FAILED",
+      lookFailed: false,
+      nextCheckAt: later,
+      state: null,
+    });
+    const refused = (
+      await orderWatchRepository.claimDue({ leaseMilliseconds: 60_000, limit: 50, now: later })
+    ).find((w) => w.id === first.id)!;
+    expect(refused).toMatchObject({ failures: 0 });
+
     await proactiveDeliveryRepository.record({
       content: "Такси на месте: Белый Kia Rio, А123ВС777.",
       deliveredAt: later,
@@ -147,7 +168,7 @@ describeWithDatabase("orderWatchRepository", () => {
     );
     expect(recorded.rows).toEqual([{ source_kind: "order_watch" }]);
 
-    await orderWatchRepository.finish(third, {
+    await orderWatchRepository.finish(refused, {
       errorCode: null,
       reason: "order_ended",
       state: { status: "complete" },

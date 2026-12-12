@@ -50,6 +50,10 @@ export function createReminderDispatcher(dependencies: ReminderDispatcherDepende
       now,
     });
 
+    // The first timeline outage of the batch: thrown after the loop, so the rest of the leased
+    // batch is still delivered (review 11 December 2026: one failed write held up to 24 reminders
+    // until their five-minute lease expired).
+    let timelineFailure: { error: unknown } | undefined;
     // Sequential delivery bounds Telegram pressure and gives every lease an unambiguous marker order.
     for (const job of jobs) {
       let completedAt: Date;
@@ -79,17 +83,35 @@ export function createReminderDispatcher(dependencies: ReminderDispatcherDepende
       }
       if (job.groupId) {
         // A timeline outage propagates for observability but cannot reclassify confirmed delivery.
-        await dependencies.timeline.recordAgentResponse({
-          applicationSessionId: null,
-          contentText: receipt.text,
-          deliveredAt: completedAt,
-          groupId: job.groupId,
-          messageThreadId: job.forumTopicId,
-          replyToEntryId: null,
-          telegramMessageIds: [receipt.messageId],
-        });
+        try {
+          await dependencies.timeline.recordAgentResponse({
+            applicationSessionId: null,
+            contentText: receipt.text,
+            deliveredAt: completedAt,
+            groupId: job.groupId,
+            messageThreadId: job.forumTopicId,
+            replyToEntryId: null,
+            telegramMessageIds: [receipt.messageId],
+          });
+        } catch (error) {
+          // The schedule ignores the dispatcher's rejection, so each failure is logged here: the
+          // reminder went out, and the group's timeline does not show it.
+          console.error(
+            JSON.stringify({
+              code: "AGENT_REMINDER_TIMELINE_FAILED",
+              error: isAppError(error)
+                ? error.code
+                : error instanceof Error
+                  ? error.name
+                  : "unknown",
+              reminderId: job.id,
+            }),
+          );
+          timelineFailure ??= { error };
+        }
       }
     }
+    if (timelineFailure) throw timelineFailure.error;
     return jobs.length;
   };
 }

@@ -119,7 +119,7 @@ describe("Eve dynamic skill runtime revision patch", () => {
       }),
     );
     expect(ctx.get(keys.DynamicSkillManifestKey)).toEqual({
-      scoped: [{ description: "Current package", name: "gws" }],
+      scoped: [{ description: "Current package", files: ["SKILL.md"], name: "gws" }],
     });
     expect(ctx.get(keys.SessionDynamicSkillRuntimeRevisionKey)).toBe("runtime-new");
 

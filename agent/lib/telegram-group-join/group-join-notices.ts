@@ -27,7 +27,7 @@ export function createGroupJoinRecorder(
     const change = parseGroupJoinChange(raw);
     if (change === null) return;
     if (change.kind === "left") {
-      await repository.recordLeave(change.chatId);
+      await repository.recordLeave(change.chatId, change.leftAt);
       return;
     }
     await repository.recordJoin({

@@ -93,7 +93,13 @@ export function personalChatUserId(auth: MemoryAuthorization): string | null {
   return auth.userId;
 }
 
-/** Whether that person is still a member of the family under the same Telegram account. */
+/**
+ * Whether that person is still a member of the family under the same Telegram account. Inside a
+ * transaction the membership row stays share-locked until it ends: a removal of the member waits
+ * for a personal write already under way, and a write that started after the removal is refused
+ * (code review of 11 December 2026: the write could wait for its own lock and land after the
+ * owner was told the member is gone).
+ */
 export async function isLivePersonalMember(
   client: PoolClient,
   auth: MemoryAuthorization,
@@ -101,7 +107,8 @@ export async function isLivePersonalMember(
 ): Promise<boolean> {
   const member = await client.query(
     `SELECT 1 FROM family_memberships m JOIN users u ON u.id = m.user_id
-      WHERE m.family_id = $1 AND m.user_id = $2 AND u.telegram_user_id = $3`,
+      WHERE m.family_id = $1 AND m.user_id = $2 AND u.telegram_user_id = $3
+      FOR SHARE OF m`,
     [auth.familyId, userId, auth.telegramUserId],
   );
   return member.rowCount === 1;

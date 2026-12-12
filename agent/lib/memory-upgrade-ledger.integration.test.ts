@@ -193,6 +193,7 @@ const POST_V0101_MIGRATIONS = [
   "160_conversation_session_files.sql",
   "161_telegram_group_join_notices.sql",
   "162_telegram_turn_address.sql",
+  "163_session_files_session_index.sql",
 ] as const;
 
 const EXPECTED_R0_R7_TABLES = [

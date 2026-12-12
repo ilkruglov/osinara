@@ -40,7 +40,11 @@ export interface GroupJoinRepository {
     joinedAt: Date;
     title: string;
   }): Promise<void>;
-  recordLeave(chatId: string): Promise<void>;
+  /**
+   * Forgets the notice of the stay that ended at `leftAt`. A leave older than the recorded join is
+   * a repeated delivery of an earlier stay's update and removes nothing.
+   */
+  recordLeave(chatId: string, leftAt: Date): Promise<void>;
 }
 
 export const groupJoinRepository: GroupJoinRepository = {
@@ -53,15 +57,25 @@ export const groupJoinRepository: GroupJoinRepository = {
        JOIN family_memberships membership ON membership.user_id = adder.id
        WHERE adder.telegram_user_id = $3
          AND NOT EXISTS (SELECT 1 FROM telegram_groups registered WHERE registered.telegram_chat_id = $1)
-       ON CONFLICT (telegram_chat_id) DO NOTHING`,
+       -- A later join over a kept row means Mia left and came back and the leave has not arrived:
+       -- the row becomes the new stay's and is told again, and the late leave finds nothing older
+       -- to remove. The same join delivered twice changes nothing.
+       ON CONFLICT (telegram_chat_id) DO UPDATE
+          SET family_id = EXCLUDED.family_id,
+              title = EXCLUDED.title,
+              added_by_user_id = EXCLUDED.added_by_user_id,
+              joined_at = EXCLUDED.joined_at,
+              notified_at = NULL
+        WHERE telegram_group_join_notices.joined_at < EXCLUDED.joined_at`,
       [input.chatId, input.title, input.addedByTelegramUserId, input.joinedAt],
     );
   },
 
-  async recordLeave(chatId) {
-    await database().query("DELETE FROM telegram_group_join_notices WHERE telegram_chat_id = $1", [
-      chatId,
-    ]);
+  async recordLeave(chatId, leftAt) {
+    await database().query(
+      "DELETE FROM telegram_group_join_notices WHERE telegram_chat_id = $1 AND joined_at <= $2",
+      [chatId, leftAt],
+    );
   },
 
   async claimUnsent() {

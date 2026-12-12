@@ -145,17 +145,23 @@ async function dayTotals(tx: HealthTransaction, date: string) {
   };
 }
 
-/** The day's list is capped; its totals cover every entry of the day. */
-async function day(tx: HealthTransaction, date: string) {
+/**
+ * The day's list comes in pages; its totals cover every entry of the day. `nextOffset` is where
+ * the next page starts: without it the entries past the first page could not be listed at all,
+ * and `get` needs an id only the list gives (code review of 11 December 2026).
+ */
+async function day(tx: HealthTransaction, date: string, offset: number) {
   const result = await tx.client.query<FoodRow>(
     `${SELECT} WHERE owner_user_id = $1 AND local_date = $3::date AND removed_at IS NULL
-      ORDER BY eaten_at, created_at LIMIT ${DAY_ENTRY_LIMIT + 1}`,
-    [tx.ownerUserId, tx.timezone, date],
+      ORDER BY eaten_at, created_at, id LIMIT ${DAY_ENTRY_LIMIT + 1} OFFSET $4`,
+    [tx.ownerUserId, tx.timezone, date, offset],
   );
+  const hasMore = result.rows.length > DAY_ENTRY_LIMIT;
   return {
     date,
     entries: result.rows.slice(0, DAY_ENTRY_LIMIT).map((row) => present(row, "compact")),
-    hasMore: result.rows.length > DAY_ENTRY_LIMIT,
+    hasMore,
+    nextOffset: hasMore ? offset + DAY_ENTRY_LIMIT : null,
     totals: await dayTotals(tx, date),
   };
 }
@@ -171,7 +177,7 @@ export const foodLogRepository = {
       );
     const input = parsed.data;
     return await withHealthTransaction(auth, { operationKey }, async (tx) => {
-      if (input.action === "day") return await day(tx, input.date ?? tx.today);
+      if (input.action === "day") return await day(tx, input.date ?? tx.today, input.offset ?? 0);
       if (input.action === "get") {
         const row = await selectEntry(tx, input.id!, false);
         if (!row) throw notFound("Запись о еде", "manage_food_log day");

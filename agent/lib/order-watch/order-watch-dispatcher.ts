@@ -5,7 +5,8 @@
  * - `createOrderWatchDispatcher`: injectable tick: claim the due watches, look at each order, tell
  *   the person what changed, and keep, reschedule or end the watch.
  * - `OrderObservation`: what a look at an order returned.
- * - `OrderWatchDeliveryRefusedError`: Telegram answered and did not take the message.
+ * - `OrderWatchDeliveryRefusedError`: the message did not go: Telegram answered and did not take
+ *   it, or the send failed before the request.
  *
  * Key constructs:
  * - What is about to be told is kept under the lease before it is sent: a crash after Telegram took
@@ -52,8 +53,19 @@ export type OrderObservation =
   | { service: "yandex_taxi"; taxi: TaxiObservation };
 
 export class OrderWatchDeliveryRefusedError extends Error {
-  constructor(readonly status: number) {
-    super(`Telegram sendMessage failed with HTTP ${status}.`);
+  /**
+   * Telegram's HTTP status, or `not_started` when the send failed before the request; `reason`
+   * then says what failed, for the log.
+   */
+  constructor(
+    readonly status: number | "not_started",
+    readonly reason?: string,
+  ) {
+    super(
+      status === "not_started"
+        ? "Telegram sendMessage was not started."
+        : `Telegram sendMessage failed with HTTP ${status}.`,
+    );
     this.name = "OrderWatchDeliveryRefusedError";
   }
 }
@@ -69,6 +81,12 @@ interface OrderWatchDispatcherDependencies {
   isMember(watch: ClaimedOrderWatch): Promise<boolean>;
   /** `busy`: the person's browser is in use by a turn; nothing was looked at. */
   observe(watch: ClaimedOrderWatch): Promise<OrderObservation | "busy">;
+  /**
+   * Whether the chat is not known to be gone. Asked before a status is kept as told: a check that
+   * failed after it, with the database unable to take the status back, left the message unsent
+   * and the watch closed. Throws when it cannot be told; the tick then retries with nothing kept.
+   */
+  reachable(watch: ClaimedOrderWatch): Promise<boolean>;
   record(
     watch: ClaimedOrderWatch,
     receipt: ProactiveDeliveryReceipt,
@@ -142,6 +160,7 @@ export function createOrderWatchDispatcher(dependencies: OrderWatchDispatcherDep
   /** What was told about the order, without an end of the watch being told. */
   const orderState = (watch: ClaimedOrderWatch): OrderWatchState => {
     const {
+      endAttempts: _attempts,
       endCode: _code,
       endRetry: _retry,
       endText: _text,
@@ -150,6 +169,14 @@ export function createOrderWatchDispatcher(dependencies: OrderWatchDispatcherDep
     } = notTold(watch);
     return state;
   };
+
+  /** The chat is gone: the watch ends there, with the state it had reached. */
+  const finishUnreachable = (watch: ClaimedOrderWatch, state: OrderWatchState | null) =>
+    repository.finish(watch, {
+      errorCode: "AGENT_TELEGRAM_RECIPIENT_UNREACHABLE",
+      reason: "unreachable",
+      state,
+    });
 
   async function tell(
     watch: ClaimedOrderWatch,
@@ -164,7 +191,11 @@ export function createOrderWatchDispatcher(dependencies: OrderWatchDispatcherDep
     } catch (error) {
       if (error instanceof TelegramRecipientUnreachableError) return "unreachable";
       if (error instanceof OrderWatchDeliveryRefusedError) {
-        log("AGENT_ORDER_WATCH_DELIVERY_FAILED", watch, { status: error.status });
+        // An absent reason is left out of the line: JSON drops an undefined field.
+        log("AGENT_ORDER_WATCH_DELIVERY_FAILED", watch, {
+          reason: error.reason,
+          status: error.status,
+        });
         return "refused";
       }
       // The request may have reached Telegram: a second copy is worse than one maybe lost.
@@ -182,6 +213,10 @@ export function createOrderWatchDispatcher(dependencies: OrderWatchDispatcherDep
     code: string | null,
     text: string,
   ): Promise<void> {
+    if (!(await dependencies.reachable(watch))) {
+      await finishUnreachable(watch, null);
+      return;
+    }
     const kept: OrderWatchState = {
       ...orderState(watch),
       endCode: code,
@@ -191,19 +226,26 @@ export function createOrderWatchDispatcher(dependencies: OrderWatchDispatcherDep
     await repository.saveState(watch, kept);
     const told = await tell(watch, text);
     if (told === "refused") {
+      // An end Telegram keeps refusing is given up after as many tries as failed checks are.
+      const attempts = (watch.lastState?.endAttempts ?? 0) + 1;
+      if (attempts >= ORDER_WATCH_MAX_FAILURES) {
+        await repository.finish(watch, {
+          errorCode: "AGENT_ORDER_WATCH_DELIVERY_FAILED",
+          reason: ending,
+          state: null,
+        });
+        return;
+      }
       await repository.reschedule(watch, {
         errorCode: "AGENT_ORDER_WATCH_DELIVERY_FAILED",
+        lookFailed: false,
         nextCheckAt: nextCheck(watch, now),
-        state: { ...kept, endRetry: true },
+        state: { ...kept, endAttempts: attempts, endRetry: true },
       });
       return;
     }
-    await repository.finish(
-      watch,
-      told === "unreachable"
-        ? { errorCode: "AGENT_TELEGRAM_RECIPIENT_UNREACHABLE", reason: "unreachable", state: null }
-        : { errorCode: code, reason: ending, state: null },
-    );
+    if (told === "unreachable") await finishUnreachable(watch, null);
+    else await repository.finish(watch, { errorCode: code, reason: ending, state: null });
   }
 
   /**
@@ -325,6 +367,11 @@ export function createOrderWatchDispatcher(dependencies: OrderWatchDispatcherDep
       return;
     }
     const decision = decide(watch, observation, now);
+    // Before anything goes to the chat, the card included, and before a status is kept as told.
+    if (!(await dependencies.reachable(watch))) {
+      await finishUnreachable(watch, decision.state);
+      return;
+    }
     const { card, showsThisLook } = await showCard(watch, observation, now);
     const keep = (state: OrderWatchState): OrderWatchState =>
       card === undefined ? state : { ...state, card };
@@ -334,17 +381,15 @@ export function createOrderWatchDispatcher(dependencies: OrderWatchDispatcherDep
       await repository.saveState(watch, keep(decision.state));
       const told = await tell(watch, decision.message);
       if (told === "unreachable") {
-        await repository.finish(watch, {
-          errorCode: "AGENT_TELEGRAM_RECIPIENT_UNREACHABLE",
-          reason: "unreachable",
-          state: keep(decision.state),
-        });
+        await finishUnreachable(watch, keep(decision.state));
         return;
       }
       if (told === "refused") {
-        // Kept as not told: the next tick sees the same change and tells it again.
+        // Kept as not told: the next tick sees the same change and tells it again. The look was
+        // good, so this is no failed check of the order.
         await repository.reschedule(watch, {
           errorCode: "AGENT_ORDER_WATCH_DELIVERY_FAILED",
+          lookFailed: false,
           nextCheckAt: nextCheck(watch, now),
           state: keep(notTold(watch)),
         });

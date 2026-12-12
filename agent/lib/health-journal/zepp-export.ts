@@ -99,9 +99,20 @@ function decimal(value: string | undefined): number | null {
   return Number(value);
 }
 
+/** The instant in ISO form, or null for a text that names no real moment (31 February, 24:00). */
 function utcInstant(value: string | undefined): string | null {
   const match = value === undefined ? null : UTC_TIME.exec(value);
-  return match ? `${match[1]}T${match[2]}Z` : null;
+  if (!match) return null;
+  const instant = `${match[1]}T${match[2]}Z`;
+  const time = Date.parse(instant);
+  // The parser rolls an impossible day or hour over into the next one: only a text that comes
+  // back unchanged is a real moment.
+  // PostgreSQL has no year 0000, which the parser takes.
+  return Number.isNaN(time) ||
+    instant.startsWith("0000-") ||
+    new Date(time).toISOString() !== `${instant.slice(0, -1)}.000Z`
+    ? null
+    : instant;
 }
 
 /** A required value that does not parse means a damaged file: nothing of it is imported. */

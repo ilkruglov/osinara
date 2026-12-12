@@ -19,6 +19,7 @@ import { afterAll, describe, expect, it } from "vitest";
 
 import { closeDatabase, database } from "../database.js";
 import { bodyProfileRepository, ERASED_TABLES } from "./body-profile-repository.js";
+import { foodLogInput } from "./food-log-input.js";
 import { foodLogRepository } from "./food-log-repository.js";
 import { journalState } from "./health-access.js";
 import { renderDayCard } from "./health-cards.js";
@@ -318,6 +319,36 @@ describeWithDatabase("health journal guards", () => {
     expect(weighIn.rows).toEqual([{ external_key: "2026-10-01T05:10:00Z" }]);
   });
 
+  it("names the period of an export that holds weigh-ins only", async () => {
+    const { owner } = await family();
+    const weighIns = [
+      { bodyFatPct: null, measuredAt: "2026-10-04T10:00:00Z", weightKg: 64.9 },
+      { bodyFatPct: null, measuredAt: "2026-10-06T10:00:00Z", weightKg: 64.7 },
+    ];
+    const source = { contentSha256: "sha", path: "p", since: null };
+    const data = { activity: [], sleep: [], weighIns };
+
+    const first = await sleepActivityRepository.importZepp(owner, source, data, key());
+    expect(first).toMatchObject({
+      period: { from: "2026-10-04", to: "2026-10-06" },
+      weighIns: { added: 2 },
+    });
+    // The export covers the same days when every weigh-in of it is already there.
+    const again = await sleepActivityRepository.importZepp(owner, source, data, key());
+    expect(again).toMatchObject({
+      period: { from: "2026-10-04", to: "2026-10-06" },
+      weighIns: { added: 0 },
+    });
+    // A weigh-in outside the asked period is neither imported nor counted into it.
+    const later = await sleepActivityRepository.importZepp(
+      owner,
+      { ...source, since: "2026-10-05" },
+      data,
+      key(),
+    );
+    expect(later).toMatchObject({ period: { from: "2026-10-06", to: "2026-10-06" } });
+  });
+
   it("measures a night by the clock change and names an impossible one", async () => {
     const { owner } = await family("Europe/Berlin");
     // 25 October 2026 the clocks in Berlin go back: 00:00 to 08:00 is nine hours.
@@ -406,6 +437,22 @@ describeWithDatabase("health journal guards", () => {
     expect(day).toMatchObject({ hasMore: true, totals: { entries: 62, kcal: 710 } });
     expect((day as { entries: unknown[] }).entries).toHaveLength(60);
     expect(JSON.stringify(day).length).toBeLessThan(20_000);
+    // The rest of the day is reachable: the list says where its next page starts.
+    expect(day).toMatchObject({ nextOffset: 60 });
+    const rest = (await foodLogRepository.execute(
+      owner,
+      { action: "day", date: "2026-11-08", offset: 60 },
+      key(),
+    )) as { entries: Array<{ id: string }>; hasMore: boolean; nextOffset: number | null };
+    expect(rest).toMatchObject({ hasMore: false, nextOffset: null });
+    // Whatever `nextOffset` the list can give, the input takes back.
+    expect(foodLogInput.safeParse({ action: "day", offset: 10_020 }).success).toBe(true);
+    expect(foodLogInput.safeParse({ action: "day", offset: 1_000_020 }).success).toBe(true);
+    expect(rest.entries).toHaveLength(2);
+    const firstPage = new Set(
+      (day as { entries: Array<{ id: string }> }).entries.map(({ id }) => id),
+    );
+    expect(rest.entries.filter(({ id }) => firstPage.has(id))).toEqual([]);
   });
 
   it("refuses an own target while a deficit is blocked and maintenance is unknown", async () => {

@@ -12,6 +12,8 @@
  *   allowlist of that moment, so a revoked capability silently closes the skill.
  * - Grants hang on the skill row: a retired skill's grants go inert, a re-published one starts clean.
  */
+import type { PoolClient } from "pg";
+
 import { AppError } from "../app-error.js";
 import { database } from "../database.js";
 import type { FamilyCaller } from "../family-context.js";
@@ -37,13 +39,23 @@ interface PackageRow extends AuthoredSkillPackage {
   tool_allowlist: string[];
 }
 
-/** The family's external group named by exact chat id or case-insensitive title. */
-async function findExternalGroup(familyId: string, group: string): Promise<GroupRow> {
-  const result = await database().query<GroupRow>(
+/**
+ * The family's external group named by exact chat id or case-insensitive title, read on the
+ * caller's transaction: a second pooled connection taken inside it would starve the pool once
+ * ten such transactions wait for one. `lock` holds the group's row until the transaction ends,
+ * so two grants to one group count its grants one after the other.
+ */
+async function findExternalGroup(
+  client: PoolClient,
+  familyId: string,
+  group: string,
+  lock = false,
+): Promise<GroupRow> {
+  const result = await client.query<GroupRow>(
     `SELECT id, telegram_chat_id, title, tool_allowlist FROM telegram_groups
       WHERE family_id = $1 AND type = 'external'
         AND (telegram_chat_id = $2 OR lower(title) = lower($2))
-      ORDER BY telegram_chat_id`,
+      ORDER BY telegram_chat_id${lock ? " FOR NO KEY UPDATE" : ""}`,
     [familyId, group.trim()],
   );
   if (result.rows.length === 0) {
@@ -87,7 +99,7 @@ export const authoredSkillGrantRepository = {
     try {
       await client.query("BEGIN");
       await requireCurrentOwner(client, caller);
-      const group = await findExternalGroup(caller.familyId, input.group);
+      const group = await findExternalGroup(client, caller.familyId, input.group, true);
       const skill = await client.query<{ id: string; markdown: string }>(
         "SELECT id, markdown FROM authored_skills WHERE family_id = $1 AND name = $2 AND status = 'active'",
         [caller.familyId, input.name],
@@ -148,7 +160,7 @@ export const authoredSkillGrantRepository = {
     try {
       await client.query("BEGIN");
       await requireCurrentOwner(client, caller);
-      const group = await findExternalGroup(caller.familyId, input.group);
+      const group = await findExternalGroup(client, caller.familyId, input.group);
       const deleted = await client.query(
         `DELETE FROM authored_skill_group_grants AS grant_row
           USING authored_skills AS skill

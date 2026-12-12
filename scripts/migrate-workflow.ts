@@ -91,13 +91,24 @@ export function quotePostgresLiteral(value: string): string {
   return `'${value.replaceAll("'", "''")}'`;
 }
 
+/**
+ * Creates the role and the database, then runs `whileLocked` before the lock is given up: the
+ * schema migrations of the official bootstrap have no lock of their own, and two migrators that
+ * started together would run the first of them at once.
+ */
 export async function provisionWorkflowDatabase(
   config: WorkflowDatabaseConfig,
   createClient: CreateClient = (connectionString) => new Client({ connectionString }),
+  whileLocked?: () => Promise<void>,
 ): Promise<void> {
   const admin = createClient(config.adminUrl);
   await admin.connect();
   try {
+    // The role and the database are looked up and then created: two migrators starting together on
+    // an empty server would both find nothing. The session lock goes with the connection.
+    await admin.query(
+      "SELECT pg_advisory_lock(hashtextextended('osinara-workflow-provisioning', 0))",
+    );
     // Reconcile the generated secret on every migration while preserving least-privilege role flags.
     const role = await admin.query<{ exists: boolean }>(
       "SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1) AS exists",
@@ -129,6 +140,7 @@ export async function provisionWorkflowDatabase(
         "AGENT_WORKFLOW_DATABASE_OWNER_INVALID: База Workflow существует, но принадлежит другой роли",
       );
     }
+    await whileLocked?.();
   } finally {
     await admin.end();
   }
@@ -151,10 +163,12 @@ async function runOfficialBootstrap(): Promise<void> {
   }
 }
 
-export async function runWorkflowMigration(): Promise<void> {
+export async function runWorkflowMigration(
+  createClient?: CreateClient,
+  bootstrap: () => Promise<void> = runOfficialBootstrap,
+): Promise<void> {
   const config = requireWorkflowDatabaseConfig();
-  await provisionWorkflowDatabase(config);
-  await runOfficialBootstrap();
+  await provisionWorkflowDatabase(config, createClient, bootstrap);
 }
 
 // Keep imports side-effect free for focused unit tests; the bundled runtime remains directly executable.

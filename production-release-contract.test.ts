@@ -11,7 +11,10 @@
  */
 import { execFileSync } from "node:child_process";
 import { X509Certificate } from "node:crypto";
-import { readdirSync, readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
@@ -358,6 +361,121 @@ describe("release workflow contract", () => {
     expect(publish.indexOf("RELEASE_VERSION_NOT_NEWER")).toBeLessThan(
       publish.indexOf("--draft=false --latest"),
     );
+  });
+
+  it("resumes a draft that has no tag yet and refuses one tagged on another commit", () => {
+    // GitHub creates a release's tag when the release is published: a draft left by a failed
+    // upload has none, and fetching it failed the resume before it reached the upload.
+    const workflow = readProjectFile(".github/workflows/ci-release.yaml");
+    const start = workflow.indexOf("          RESUME_DRAFT=false\n");
+    // The `fi` of the outer `if`, at the step's own indentation.
+    const end = workflow.indexOf("\n          fi\n", workflow.indexOf("without a resumable draft"));
+    expect(start).toBeGreaterThan(0);
+    expect(end).toBeGreaterThan(start);
+    const script = workflow
+      .slice(start, end + "\n          fi\n".length)
+      .split("\n")
+      .map((line) => line.replace(/^ {10}/u, ""))
+      .join("\n");
+    const bin = mkdtempSync(join(tmpdir(), "osinara-release-resume-"));
+    try {
+      const commit = "a".repeat(40);
+      const draft = JSON.stringify({ isDraft: true, tagName: "v1.2.3", targetCommitish: commit });
+      writeFileSync(
+        join(bin, "gh"),
+        `#!/bin/sh\n[ "$FAKE_GH_STATUS" = 0 ] || exit "$FAKE_GH_STATUS"\nprintf '%s' '${draft}'\n`,
+      );
+      writeFileSync(
+        join(bin, "git"),
+        [
+          "#!/bin/sh",
+          'case "$1" in',
+          '  ls-remote) exit "$FAKE_TAG_STATUS" ;;',
+          '  fetch) [ "$FAKE_TAG_STATUS" = 0 ] || { echo "no such remote ref" >&2; exit 128; } ;;',
+          '  rev-parse) printf "%s\\n" "$FAKE_TAG_COMMIT" ;;',
+          "esac",
+          "",
+        ].join("\n"),
+      );
+      chmodSync(join(bin, "gh"), 0o755);
+      chmodSync(join(bin, "git"), 0o755);
+      const resume = (tagStatus: number, tagCommit: string, releaseStatus = 0) =>
+        spawnSync("bash", ["-c", `set -euo pipefail\n${script}\necho "RESUME=$RESUME_DRAFT"`], {
+          encoding: "utf8",
+          env: {
+            FAKE_GH_STATUS: String(releaseStatus),
+            FAKE_TAG_COMMIT: tagCommit,
+            FAKE_TAG_STATUS: String(tagStatus),
+            GITHUB_REPOSITORY: "owner/repo",
+            GITHUB_SHA: commit,
+            PATH: `${bin}:${process.env.PATH ?? ""}`,
+            TAG: "v1.2.3",
+          },
+        });
+
+      // `git ls-remote --exit-code` answers 2 when no ref matches.
+      expect(resume(2, "").stdout).toContain("RESUME=true");
+      expect(resume(0, commit).stdout).toContain("RESUME=true");
+      const elsewhere = resume(0, "b".repeat(40));
+      expect(elsewhere.status).not.toBe(0);
+      expect(elsewhere.stderr).toContain("RELEASE_DRAFT_TAG_MISMATCH");
+      // A lookup that failed for another reason proves nothing about the tag.
+      const unreachable = resume(128, "");
+      expect(unreachable.status).not.toBe(0);
+      expect(unreachable.stderr).toContain("RELEASE_TAG_LOOKUP_FAILED");
+
+      // No release found: a new one is made only when the tag is known to be absent.
+      expect(resume(2, "", 1).stdout).toContain("RESUME=false");
+      const tagged = resume(0, commit, 1);
+      expect(tagged.status).not.toBe(0);
+      expect(tagged.stderr).toContain("RELEASE_VERSION_ALREADY_EXISTS");
+      const unknown = resume(128, "", 1);
+      expect(unknown.status).not.toBe(0);
+      expect(unknown.stderr).toContain("RELEASE_TAG_LOOKUP_FAILED");
+    } finally {
+      rmSync(bin, { force: true, recursive: true });
+    }
+  });
+
+  it("fails the publish step when the published release is not immutable", () => {
+    // The step's own last lines, run with a `gh` that answers like GitHub: a successful answer
+    // whose release is mutable must fail the job, as the installer's `jq -e` refuses it later.
+    const workflow = readProjectFile(".github/workflows/ci-release.yaml");
+    const start = workflow.indexOf(
+      'gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false',
+    );
+    expect(start).toBeGreaterThan(0);
+    const script = workflow
+      .slice(start)
+      .split("\n")
+      .map((line) => line.replace(/^ {10}/u, ""))
+      .join("\n");
+    const bin = mkdtempSync(join(tmpdir(), "osinara-release-check-"));
+    try {
+      const gh = join(bin, "gh");
+      writeFileSync(gh, '#!/bin/sh\n[ "$1" = api ] && printf "%s" "$FAKE_RELEASE"\nexit 0\n');
+      chmodSync(gh, 0o755);
+      const publish = (release: object) =>
+        spawnSync("bash", ["-c", `set -euo pipefail\n${script}`], {
+          encoding: "utf8",
+          env: {
+            FAKE_RELEASE: JSON.stringify(release),
+            GITHUB_REPOSITORY: "owner/repo",
+            PATH: `${bin}:${process.env.PATH ?? ""}`,
+            TAG: "v1.2.3",
+          },
+        });
+      const published = { draft: false, id: 7, immutable: true, prerelease: false };
+
+      expect(publish(published).status).toBe(0);
+      for (const broken of [{ immutable: false }, { draft: true }, { prerelease: true }]) {
+        const outcome = publish({ ...published, ...broken });
+        expect(outcome.status, JSON.stringify(broken)).not.toBe(0);
+        expect(outcome.stderr).toContain("RELEASE_METADATA_INVALID");
+      }
+    } finally {
+      rmSync(bin, { force: true, recursive: true });
+    }
   });
 
   it("publishes and verifies the standalone installer CLI with its SHA-256 sidecar", () => {

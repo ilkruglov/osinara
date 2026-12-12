@@ -11,6 +11,7 @@ import {
 } from "#shared/dynamic-tool-definition.js";
 import {
   normalizeSkillPackage,
+  removeSkillPackageFileFromSandbox,
   removeSkillPackageFromSandbox,
   writeSkillPackageToSandbox,
 } from "#shared/skill-package.js";
@@ -90,6 +91,7 @@ async function dispatchDynamicSkillEvent(e) {
       ? delete h[e.slug]
       : (h[e.slug] = t.map((e) => ({
           description: e.description,
+          files: e.files.map((e) => e.relativePath),
           name: e.name,
         })));
   let g = new Map();
@@ -112,6 +114,23 @@ async function dispatchDynamicSkillEvent(e) {
       t = new Set();
     for (let { resolver: n } of p) for (let r of f[n.slug] ?? []) e.has(r.name) || t.add(r.name);
     for (let e of t) await removeSkillPackageFromSandbox({ name: e, sandbox: _ });
+    // A package is written over the old one: a file its new version dropped stayed readable under
+    // the old path. The manifest lists each skill's files, and a file the same skill no longer
+    // carries is removed; a manifest written before this list names nothing to remove.
+    for (let { resolver: e, skills: t } of p)
+      for (let n of t) {
+        let r = (f[e.slug] ?? []).find((e) => e.name === n.name)?.files;
+        if (!Array.isArray(r)) continue;
+        let i = new Set(n.files.map((e) => e.relativePath));
+        for (let e of r)
+          typeof e == `string` &&
+            !i.has(e) &&
+            (await removeSkillPackageFileFromSandbox({
+              name: n.name,
+              relativePath: e,
+              sandbox: _,
+            }));
+      }
     await Promise.all(
       p.flatMap(({ skills: e }) =>
         e.map((t) => writeSkillPackageToSandbox({ sandbox: _, skill: t })),

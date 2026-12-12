@@ -83,14 +83,26 @@ jobs:
               printf '%s\n' "RELEASE_DRAFT_COMMIT_MISMATCH: draft ${TAG} belongs to another commit" >&2
               exit 1
             fi
+            RESUME_DRAFT=true
+          fi
+          # GitHub creates the tag when the release is published: a draft left by a failed upload
+          # has none. A tag that exists must be the draft's own, on this commit; without a draft
+          # it means the version is taken. Only a tag known to be absent lets the work go on: a
+          # lookup that failed for another reason says nothing about it.
+          TAG_STATUS=0
+          git ls-remote --exit-code --tags origin "refs/tags/${TAG}" >/dev/null 2>&1 || TAG_STATUS=$?
+          if [[ "$TAG_STATUS" == "0" ]]; then
+            if [[ "$RESUME_DRAFT" != "true" ]]; then
+              printf '%s\n' "RELEASE_VERSION_ALREADY_EXISTS: tag ${TAG} exists without a resumable draft; bump package.json" >&2
+              exit 1
+            fi
             git fetch --no-tags origin "refs/tags/${TAG}"
             if [[ "$(git rev-parse 'FETCH_HEAD^{commit}')" != "$GITHUB_SHA" ]]; then
               printf '%s\n' "RELEASE_DRAFT_TAG_MISMATCH: draft tag ${TAG} belongs to another commit" >&2
               exit 1
             fi
-            RESUME_DRAFT=true
-          elif git ls-remote --exit-code --tags origin "refs/tags/${TAG}" >/dev/null 2>&1; then
-            printf '%s\n' "RELEASE_VERSION_ALREADY_EXISTS: tag ${TAG} exists without a resumable draft; bump package.json" >&2
+          elif [[ "$TAG_STATUS" != "2" ]]; then
+            printf '%s\n' "RELEASE_TAG_LOOKUP_FAILED: could not check tag ${TAG} on the remote" >&2
             exit 1
           fi
           # A re-run of an old failed run must not publish its older version as the latest one: the
@@ -501,6 +513,10 @@ jobs:
             exit 1
           fi
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
-          gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" \
-            --jq 'select(.immutable == true and .draft == false and .prerelease == false) | .id' \
-            >/dev/null
+          # The same predicate the installer applies with `jq -e`: a filter that selects nothing
+          # still exits 0 in `gh api --jq`, so a mutable release used to pass here.
+          if ! gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" |
+            jq -e '.immutable == true and .draft == false and .prerelease == false' >/dev/null; then
+            printf '%s\n' "RELEASE_METADATA_INVALID: release ${TAG} is not an immutable published release" >&2
+            exit 1
+          fi

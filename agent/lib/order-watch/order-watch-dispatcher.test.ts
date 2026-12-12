@@ -84,22 +84,129 @@ function harness(
   const record = vi.fn().mockResolvedValue(undefined);
   const observeSpy = vi.fn(observe);
   const isMember = vi.fn().mockResolvedValue(options.member ?? true);
+  const reachable = vi.fn().mockResolvedValue(true);
   const dispatch = createOrderWatchDispatcher({
     isMember,
     observe: observeSpy,
+    reachable,
     record,
     repository,
     send,
   });
-  return { dispatch, observe: observeSpy, record, repository, send };
+  return { dispatch, observe: observeSpy, reachable, record, repository, send };
 }
 
 describe("order watch dispatcher", () => {
   afterEach(() => vi.restoreAllMocks());
 
+  it("asks whether the chat can be reached before it keeps the status as told", async () => {
+    // The kept status is the mark that the message went. When the recipient check failed after
+    // it and the database could not take the status back either, the next tick closed the watch
+    // with nothing sent.
+    const down = harness([watch()], async () => driving);
+    down.reachable.mockRejectedValueOnce(new Error("database unavailable"));
+    await down.dispatch(NOW);
+    expect(down.repository.saveState).not.toHaveBeenCalled();
+    expect(down.send).not.toHaveBeenCalled();
+    expect(down.repository.finish).not.toHaveBeenCalled();
+
+    const gone = harness([watch()], async () => driving);
+    gone.reachable.mockResolvedValueOnce(false);
+    await gone.dispatch(NOW);
+    expect(gone.repository.saveState).not.toHaveBeenCalled();
+    expect(gone.send).not.toHaveBeenCalled();
+    expect(gone.repository.finish).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        errorCode: "AGENT_TELEGRAM_RECIPIENT_UNREACHABLE",
+        reason: "unreachable",
+      }),
+    );
+
+    // The watch's own end is a message too.
+    const endDown = harness([watch({ failures: ORDER_WATCH_MAX_FAILURES - 1 })], async () => {
+      throw browserTimeout();
+    });
+    endDown.reachable.mockRejectedValueOnce(new Error("database unavailable"));
+    await endDown.dispatch(NOW);
+    expect(endDown.repository.saveState).not.toHaveBeenCalled();
+    expect(endDown.send).not.toHaveBeenCalled();
+  });
+
+  it("stops telling an end Telegram keeps refusing", async () => {
+    const ended = (endAttempts: number) =>
+      harness(
+        [
+          watch({
+            lastState: {
+              endAttempts,
+              endCode: "AGENT_BROWSER_TIMEOUT",
+              endRetry: true,
+              endText: "Перестала следить.",
+              ended: "failed",
+              status: "search",
+            },
+          }),
+        ],
+        async () => driving,
+      );
+    const again = ended(ORDER_WATCH_MAX_FAILURES - 2);
+    again.send.mockRejectedValueOnce(new OrderWatchDeliveryRefusedError(400));
+    await again.dispatch(NOW);
+    expect(again.repository.finish).not.toHaveBeenCalled();
+    expect(again.repository.reschedule).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        state: expect.objectContaining({ endAttempts: ORDER_WATCH_MAX_FAILURES - 1 }),
+      }),
+    );
+
+    // The end's own message: the recipient is asked once, before the end is kept as told.
+    expect(again.reachable).toHaveBeenCalledTimes(1);
+    expect(again.reachable.mock.invocationCallOrder[0]).toBeLessThan(
+      again.repository.saveState.mock.invocationCallOrder[0]!,
+    );
+
+    const last = ended(ORDER_WATCH_MAX_FAILURES - 1);
+    last.send.mockRejectedValueOnce(new OrderWatchDeliveryRefusedError(400));
+    await last.dispatch(NOW);
+    expect(last.repository.reschedule).not.toHaveBeenCalled();
+    expect(last.repository.finish).toHaveBeenCalledWith(expect.anything(), {
+      errorCode: "AGENT_ORDER_WATCH_DELIVERY_FAILED",
+      reason: "failed",
+      state: null,
+    });
+  });
+
+  it("logs why a message did not go", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const refused = harness([watch()], async () => driving);
+    refused.send.mockRejectedValueOnce(
+      new OrderWatchDeliveryRefusedError("not_started", "telegram_unreachable"),
+    );
+    await refused.dispatch(NOW);
+
+    expect(logged.mock.calls.map(([line]) => JSON.parse(String(line)))).toContainEqual(
+      expect.objectContaining({
+        code: "AGENT_ORDER_WATCH_DELIVERY_FAILED",
+        reason: "telegram_unreachable",
+        status: "not_started",
+      }),
+    );
+  });
+
   it("keeps the new status, then tells it and records it in the notification history", async () => {
-    const { dispatch, record, repository, send } = harness([watch()], async () => driving);
+    const { dispatch, reachable, record, repository, send } = harness(
+      [watch()],
+      async () => driving,
+    );
     await dispatch(NOW);
+    // Asked once, before anything is kept or sent: a second question after the status is kept
+    // is the check whose failure lost a message.
+    expect(reachable).toHaveBeenCalledTimes(1);
+    expect(reachable.mock.invocationCallOrder[0]).toBeLessThan(
+      repository.saveState.mock.invocationCallOrder[0]!,
+    );
     expect(repository.saveState).toHaveBeenCalledWith(
       expect.objectContaining({ id: "watch-1" }),
       drivingState,
@@ -147,8 +254,11 @@ describe("order watch dispatcher", () => {
     const refused = harness([watch()], async () => driving);
     refused.send.mockRejectedValueOnce(new OrderWatchDeliveryRefusedError(429));
     await refused.dispatch(NOW);
+    // The look itself went well: a refused message is no failed check of the order, or nine of
+    // them and one browser hiccup would end the watch as "could not check ten times".
     expect(refused.repository.reschedule).toHaveBeenCalledWith(expect.anything(), {
       errorCode: "AGENT_ORDER_WATCH_DELIVERY_FAILED",
+      lookFailed: false,
       nextCheckAt: NEXT,
       state: { car: null, plates: null, status: "search" },
     });
@@ -217,9 +327,11 @@ describe("order watch dispatcher", () => {
     expect(refusedEnd.repository.finish).not.toHaveBeenCalled();
     expect(refusedEnd.repository.reschedule).toHaveBeenCalledWith(expect.anything(), {
       errorCode: "AGENT_ORDER_WATCH_DELIVERY_FAILED",
+      lookFailed: false,
       nextCheckAt: NEXT,
       state: {
         car: null,
+        endAttempts: 1,
         endCode: "AGENT_BROWSER_TIMEOUT",
         endRetry: true,
         endText: failedText,
@@ -384,16 +496,36 @@ describe("order watch live card", () => {
     };
     const send = vi.fn().mockResolvedValue({ messageId: "900", text: "" });
     const card = { send: cardSend, update: vi.fn().mockResolvedValue(undefined) };
+    const reachable = vi.fn().mockResolvedValue(true);
     const dispatch = createOrderWatchDispatcher({
       card,
       isMember: vi.fn().mockResolvedValue(true),
       observe: vi.fn(observe),
+      reachable,
       record: vi.fn().mockResolvedValue(undefined),
       repository,
       send,
     });
-    return { card, dispatch, repository, send };
+    return { card, dispatch, reachable, repository, send };
   }
+
+  it("sends no card to a chat that is gone", async () => {
+    // The card went out before anyone asked whether the chat can be reached; a quiet step shown
+    // by the card was never asked about at all.
+    const gone = withCard([watch()], async () => driving);
+    gone.reachable.mockResolvedValueOnce(false);
+    await gone.dispatch(NOW);
+
+    expect(gone.card.send).not.toHaveBeenCalled();
+    expect(gone.send).not.toHaveBeenCalled();
+    expect(gone.repository.finish).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        errorCode: "AGENT_TELEGRAM_RECIPIENT_UNREACHABLE",
+        reason: "unreachable",
+      }),
+    );
+  });
 
   it("sends the card on the first look, reserved before it goes, and keeps a step the card shows quiet", async () => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
@@ -501,6 +633,7 @@ describe("order watch live card", () => {
     const dispatch = createOrderWatchDispatcher({
       isMember: vi.fn().mockResolvedValue(true),
       observe: vi.fn(async () => driving),
+      reachable: vi.fn().mockResolvedValue(true),
       record: vi.fn().mockResolvedValue(undefined),
       repository,
       send,

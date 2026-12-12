@@ -43,7 +43,7 @@ const foodItem = z
 
 const FIELDS: Readonly<Record<string, readonly string[]>> = {
   add: ["date", "time", "title", "estimateSource", "items", "note"],
-  day: ["date"],
+  day: ["date", "offset"],
   get: ["id"],
   remove: ["id", "version"],
   update: ["id", "version", "date", "time", "title", "estimateSource", "items", "note"],
@@ -60,6 +60,14 @@ export const foodLogInput = z
     id: z.uuid().optional(),
     items: z.array(foodItem).min(1).max(30).optional(),
     note: z.string().trim().min(1).max(500).nullable().optional(),
+    offset: z
+      .number()
+      .int()
+      .min(0)
+      // No bound of its own beyond a whole number: every `nextOffset` the list gives comes back.
+      .max(Number.MAX_SAFE_INTEGER)
+      .optional()
+      .describe("Для day: nextOffset прошлого ответа, когда hasMore"),
     time: clockTime().optional().describe("Местное время HH:MM"),
     title: z.string().trim().min(1).max(200).optional().describe("Короткое название для дневника"),
     version: z.number().int().positive().optional(),

@@ -6,8 +6,10 @@
  *   a tool outside the group's allowlist, and is idempotent.
  * - Packages for the group follow the live allowlist: a revoked capability hides the skill again.
  * - Revoke removes the grant; a member of the family cannot grant.
+ * - Two grants racing for the last place of a group keep its cap; grant and revoke read the group
+ *   on the connection of their own transaction.
  */
-import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { closeDatabase, database } from "../database.js";
 import type { FamilyCaller } from "../family-context.js";
@@ -16,8 +18,13 @@ import { AUTHORED_SKILL_LIMITS } from "./authored-skill-contract.js";
 import { authoredSkillGrantRepository } from "./authored-skill-grant-repository.js";
 import { authoredSkillRepository } from "./authored-skill-repository.js";
 
-const describeWithDatabase =
-  process.env.RUN_DATABASE_INTEGRATION_TESTS === "true" ? describe : describe.skip;
+const enabled = process.env.RUN_DATABASE_INTEGRATION_TESTS === "true";
+const url = process.env.DATABASE_URL;
+// The tests truncate tables: never against a database that is not a test one.
+if (enabled && (!url || !new URL(url).pathname.endsWith("_test"))) {
+  throw new Error("AGENT_TEST_DATABASE_UNSAFE: Для integration-тестов нужна отдельная БД *_test");
+}
+const describeWithDatabase = enabled ? describe : describe.skip;
 
 const KNOWN = new Set(["web_search", "write_file", "send_workspace_file"]);
 const provenance = { eveSessionId: "eve-grant-session", eveTurnId: "turn-grant" };
@@ -130,6 +137,97 @@ describeWithDatabase("authored skill grant repository", () => {
     await expect(
       authoredSkillGrantRepository.grant(owner, { group: "-1001", name: "digest-0" }),
     ).resolves.toMatchObject({ granted: false });
+  });
+
+  it("keeps the cap when two grants race for the last place", async () => {
+    for (let index = 0; index < AUTHORED_SKILL_LIMITS.grantsPerGroup - 1; index += 1) {
+      const name = `digest-${index}`;
+      await authoredSkillRepository.publish(owner, draft(name, "1. Вызови `web_search`."), {
+        knownToolNames: KNOWN,
+        operationKey: `call-race-${index}`,
+        provenance,
+      });
+      await authoredSkillGrantRepository.grant(owner, { group: "-1001", name });
+    }
+    await authoredSkillRepository.publish(owner, draft("digest-last", "1. Вызови `web_search`."), {
+      knownToolNames: KNOWN,
+      operationKey: "call-race-last",
+      provenance,
+    });
+
+    const outcomes = await Promise.allSettled([
+      authoredSkillGrantRepository.grant(owner, { group: "-1001", name: "weekly-digest" }),
+      authoredSkillGrantRepository.grant(owner, { group: "-1001", name: "digest-last" }),
+    ]);
+
+    expect(outcomes.map((outcome) => outcome.status).sort()).toEqual(["fulfilled", "rejected"]);
+    expect(outcomes.find((outcome) => outcome.status === "rejected")).toMatchObject({
+      reason: { code: "AGENT_SKILL_GRANT_LIMIT_REACHED" },
+    });
+    const granted = await database().query<{ count: string }>(
+      "SELECT count(*)::text AS count FROM authored_skill_group_grants WHERE group_id = $1",
+      [groupId],
+    );
+    expect(Number(granted.rows[0]!.count)).toBe(AUTHORED_SKILL_LIMITS.grantsPerGroup);
+  });
+
+  it("waits for another grant that holds the group, so the two count one after the other", async () => {
+    // The race above can pass by luck of the order; this holds the group's row as a grant in
+    // flight does and proves the next grant waits for it.
+    const holder = await database().connect();
+    try {
+      await holder.query("BEGIN");
+      await holder.query("SELECT 1 FROM telegram_groups WHERE id = $1 FOR NO KEY UPDATE", [
+        groupId,
+      ]);
+      // The outcome is kept either way: a grant that failed early is reported as that failure,
+      // not as an unhandled rejection beside a timeout.
+      let outcome: { error: unknown } | { granted: unknown } | undefined;
+      const waiting = authoredSkillGrantRepository
+        .grant(owner, { group: "-1001", name: "weekly-digest" })
+        .then(
+          (granted) => {
+            outcome = { granted };
+          },
+          (error: unknown) => {
+            outcome = { error };
+          },
+        );
+      // Not a pause on the clock: PostgreSQL itself says the grant's query waits for a lock.
+      const deadline = Date.now() + 3_000;
+      for (;;) {
+        expect(outcome, "the grant ended without waiting for the group").toBeUndefined();
+        const blocked = await database().query<{ count: string }>(
+          `SELECT count(*)::text AS count FROM pg_stat_activity
+            WHERE datname = current_database() AND wait_event_type = 'Lock'
+              AND query LIKE '%FROM telegram_groups%FOR NO KEY UPDATE%'
+              AND pid <> pg_backend_pid()`,
+        );
+        if (Number(blocked.rows[0]!.count) === 1) break;
+        expect(outcome, "the grant ended without waiting for the group").toBeUndefined();
+        expect(Date.now(), "the grant never waited for the group").toBeLessThan(deadline);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+
+      await holder.query("COMMIT");
+      await waiting;
+      expect(outcome).toMatchObject({ granted: { granted: true } });
+    } finally {
+      await holder.query("ROLLBACK").catch(() => undefined);
+      holder.release();
+    }
+  });
+
+  it("reads the group on the connection of its own transaction", async () => {
+    // A second connection taken inside the transaction starves the pool once ten of them wait.
+    const pooled = vi.spyOn(database(), "query");
+    try {
+      await authoredSkillGrantRepository.grant(owner, { group: "-1001", name: "weekly-digest" });
+      await authoredSkillGrantRepository.revoke(owner, { group: "-1001", name: "weekly-digest" });
+      expect(pooled).not.toHaveBeenCalled();
+    } finally {
+      pooled.mockRestore();
+    }
   });
 
   it("serves packages only while the allowlist covers the steps and until revoked", async () => {

@@ -75,7 +75,7 @@ describe("parseGroupJoinChange", () => {
           ...(isMember === undefined ? {} : { newIsMember: isMember }),
         }),
       ),
-    ).toEqual({ chatId: "-1001", kind: "left" });
+    ).toEqual({ chatId: "-1001", kind: "left", leftAt: new Date(1_700_000_000_000) });
   });
 
   it.each(["private", "channel"])("says nothing about a %s chat", (chatType) => {

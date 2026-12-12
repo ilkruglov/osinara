@@ -12,6 +12,7 @@ import { SANDBOX_IDLE_SWEEP_INTERVAL_MS } from "./docker-sandbox-lifecycle.js";
 import { applyEgressFirewall, killStrayProcesses } from "./docker-sandbox-hardening.js";
 import { createHostDiskProbe, createSandboxDiskQuota } from "./sandbox-disk-quota.js";
 import { createSandboxRunnerServer } from "./server.js";
+import { stopOnce, stopSandboxRunner } from "./shutdown.js";
 
 const RUNNER_PORT = 8080;
 const DOCKER_SOCKET_PATH = "/var/run/docker.sock";
@@ -64,21 +65,16 @@ const idleSweep = setInterval(() => {
 }, SANDBOX_IDLE_SWEEP_INTERVAL_MS);
 idleSweep.unref();
 
-let shuttingDown = false;
-async function shutdown(signal: NodeJS.Signals): Promise<void> {
-  if (shuttingDown) return;
-  shuttingDown = true;
+// Every signal waits for the one stop: a second one must not exit the process in the middle of it.
+const shutdown = stopOnce(async () => {
   clearInterval(idleSweep);
-  console.log("Sandbox runner stopping", { signal });
-  await engine.stopAllSessions();
-  await new Promise<void>((resolve, reject) =>
-    server.close((error) => (error ? reject(error) : resolve())),
-  );
-}
+  await stopSandboxRunner({ engine, server });
+});
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
-  process.once(signal, () => {
-    void shutdown(signal).then(
+  process.on(signal, () => {
+    console.log("Sandbox runner stopping", { signal });
+    void shutdown().then(
       () => process.exit(0),
       (error: unknown) => {
         console.error("Sandbox runner shutdown failed", { error, signal });

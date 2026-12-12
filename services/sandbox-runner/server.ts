@@ -3,11 +3,12 @@
  *
  * Exports:
  * - `createSandboxRunnerServer`: creates a dependency-injected internal HTTP server.
+ * - `SandboxRunnerServer`: that server, able to refuse requests and wait for the started ones.
  *
  * Routes:
  * - Health, sessions, binary files, and isolated credentialed GWS execution.
  */
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 
 import {
   parseGoogleWorkspaceExecutionRequest,
@@ -192,9 +193,30 @@ async function route(
   });
 }
 
-export function createSandboxRunnerServer(dependencies: ServerDependencies) {
-  return createServer((request, response) => {
-    void route(dependencies, request, response).catch((error: unknown) => {
+/** The runner's HTTP server with the one thing its stop needs beyond `http.Server`. */
+export interface SandboxRunnerServer extends Server {
+  /**
+   * Refuses every request from now on with 503 and resolves once each handler that had started
+   * has ended.
+   */
+  stopAccepting(): Promise<void>;
+}
+
+export function createSandboxRunnerServer(dependencies: ServerDependencies): SandboxRunnerServer {
+  let stopping = false;
+  // Every request handler that has started and not ended, whatever happened to its connection:
+  // a client that went away does not stop an operation that is creating a container.
+  const started = new Set<Promise<void>>();
+  const server = createServer((request, response) => {
+    if (stopping) {
+      response.setHeader("connection", "close");
+      sendJson(response, 503, {
+        code: "AGENT_SANDBOX_RUNNER_STOPPING",
+        message: "Sandbox runner is stopping",
+      });
+      return;
+    }
+    const operation = route(dependencies, request, response).catch((error: unknown) => {
       const invalidRequest = requestError(error);
       console.error("Sandbox runner request failed", {
         error,
@@ -222,5 +244,13 @@ export function createSandboxRunnerServer(dependencies: ServerDependencies) {
           : "Runner operation failed; inspect sandbox-runner logs",
       });
     });
+    started.add(operation);
+    void operation.finally(() => started.delete(operation));
+  });
+  return Object.assign(server, {
+    async stopAccepting(): Promise<void> {
+      stopping = true;
+      while (started.size > 0) await Promise.allSettled(started);
+    },
   });
 }

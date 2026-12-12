@@ -162,6 +162,7 @@ describe("health formulas", () => {
 
   it("knows a civil date that exists", () => {
     expect(["2026-11-11", "2028-02-29"].map(isRealDate)).toEqual([true, true]);
+    expect(isRealDate("0000-01-01")).toBe(false);
     expect(["2026-02-31", "2026-99-01", "junk", "2026-13-45"].map(isRealDate)).toEqual([
       false,
       false,

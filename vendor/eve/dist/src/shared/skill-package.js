@@ -48,6 +48,17 @@ async function removeSkillPackageFromSandbox(e) {
     recursive: !0,
   });
 }
+async function removeSkillPackageFileFromSandbox(e) {
+  (assertSafeSkillPackageName(e.name), assertSafeSkillPackageFilePath(e.relativePath));
+  await e.sandbox.removePath({
+    force: !0,
+    path: await resolveSandboxSkillWritePath({
+      name: e.name,
+      relativePath: e.relativePath,
+      sandbox: e.sandbox,
+    }),
+  });
+}
 function assertSafeSkillPackageName(e) {
   if (
     e.length === 0 ||
@@ -83,6 +94,7 @@ function comparePaths(e, t) {
 export {
   assertSafeSkillPackageName,
   normalizeSkillPackage,
+  removeSkillPackageFileFromSandbox,
   removeSkillPackageFromSandbox,
   writeSkillPackageDirectory,
   writeSkillPackageToSandbox,

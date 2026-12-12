@@ -26,7 +26,7 @@ export type GroupJoinChange =
       readonly kind: "joined";
       readonly title: string;
     }
-  | { readonly chatId: string; readonly kind: "left" };
+  | { readonly chatId: string; readonly kind: "left"; readonly leftAt: Date };
 
 function safeInteger(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value);
@@ -51,12 +51,12 @@ export function parseGroupJoinChange(raw: unknown): GroupJoinChange | null {
   const after = present(asRecord(change?.new_chat_member));
   if (before === null || after === null || before === after) return null;
   const chatId = String(chat.id);
-  if (!after) return { chatId, kind: "left" };
+  const date = change?.date;
+  if (!safeInteger(date) || date <= 0) return null;
+  if (!after) return { chatId, kind: "left", leftAt: new Date(date * 1_000) };
 
   const from = asRecord(change?.from);
-  const date = change?.date;
   if (!from || !safeInteger(from.id) || from.is_bot !== false) return null;
-  if (!safeInteger(date) || date <= 0) return null;
   if (typeof chat.title !== "string" || !chat.title.trim()) return null;
   return {
     addedByTelegramUserId: String(from.id),

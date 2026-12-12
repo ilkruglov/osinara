@@ -46,6 +46,10 @@ function reportNotices(migration: string, messages: readonly string[], rolledBac
 await client.connect();
 
 try {
+  // Serialize replicas before anything is created or read: the ledger's own `CREATE TABLE IF NOT
+  // EXISTS`, run by two migrators at once on an empty database, fails one of them on the catalog.
+  await client.query("SELECT pg_advisory_lock(hashtextextended('osinara-schema-migrations', 0))");
+
   // The ledger must exist before the first authored migration creates the full schema.
   await client.query(`
     CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -53,9 +57,6 @@ try {
       applied_at timestamptz NOT NULL DEFAULT now()
     )
   `);
-
-  // Serialize replicas before they inspect the ledger, avoiding concurrent DDL application.
-  await client.query("SELECT pg_advisory_lock(hashtextextended('osinara-schema-migrations', 0))");
 
   // Tests point the runner at their own files; the deploy never sets it.
   const directory = resolve(process.env.MIGRATIONS_DIRECTORY || "migrations");

@@ -30,6 +30,8 @@ export interface OrderWatchState {
   /** The watch's own end (a deadline, failed checks) is being told: its reason, code and text. */
   ended?: "deadline" | "failed" | "order_ended";
   endCode?: string | null;
+  /** How many times the end's message was tried and did not go. */
+  endAttempts?: number;
   /** Telegram refused the end's message: it is told again, without looking at the order. */
   endRetry?: boolean;
   endText?: string;

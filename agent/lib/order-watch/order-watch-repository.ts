@@ -202,16 +202,21 @@ export const orderWatchRepository = {
     watch: ClaimedOrderWatch,
     input: {
       errorCode: string | null;
+      /**
+       * Whether the look at the order failed; by default an error code means it did. A message
+       * Telegram did not take after a good look carries a code and is no failed look.
+       */
+      lookFailed?: boolean;
       nextCheckAt: Date;
       state: OrderWatchState | null;
     },
   ): Promise<void> {
-    // A failed check counts towards giving up; a successful one starts the count again. A null state
+    // A failed look counts towards giving up; a good one starts the count again. A null state
     // leaves what was kept as it is.
     const result = await database().query(
       `UPDATE order_watches
           SET last_state = coalesce($3::jsonb, last_state), next_check_at = $4,
-              failures = CASE WHEN $5::text IS NULL THEN 0 ELSE failures + 1 END,
+              failures = CASE WHEN $6::boolean THEN failures + 1 ELSE 0 END,
               last_error_code = $5, lease_token = NULL, lease_expires_at = NULL, updated_at = now()
         WHERE id = $1 AND lease_token = $2 AND status = 'active'`,
       [
@@ -220,6 +225,7 @@ export const orderWatchRepository = {
         input.state === null ? null : JSON.stringify(input.state),
         input.nextCheckAt,
         input.errorCode,
+        input.lookFailed ?? input.errorCode !== null,
       ],
     );
     requireLeased(result.rowCount);

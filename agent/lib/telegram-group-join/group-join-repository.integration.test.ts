@@ -57,11 +57,15 @@ async function family(): Promise<{ familyId: string; ownerId: string }> {
   return { familyId, ownerId };
 }
 
-const join = (addedByTelegramUserId: string, chatId = "-1001") =>
+const join = (
+  addedByTelegramUserId: string,
+  chatId = "-1001",
+  joinedAt = new Date("2026-12-08T10:00:00Z"),
+) =>
   groupJoinRepository.recordJoin({
     addedByTelegramUserId,
     chatId,
-    joinedAt: new Date("2026-12-08T10:00:00Z"),
+    joinedAt,
     title: "Новая группа",
   });
 
@@ -131,10 +135,37 @@ describeWithDatabase("group join notices", () => {
     await join("202");
     await groupJoinRepository.claimUnsent();
 
-    await groupJoinRepository.recordLeave("-1001");
+    await groupJoinRepository.recordLeave("-1001", new Date("2026-12-08T10:05:00Z"));
     await join("202");
 
     await expect(groupJoinRepository.claimUnsent()).resolves.toHaveLength(1);
+  });
+
+  it("keeps the notice of a new addition when an older leave arrives after it", async () => {
+    // Telegram delivers an unacknowledged update again: the leave of an earlier stay must not
+    // erase the notice of the addition that followed it.
+    await family();
+    await join("202");
+
+    await groupJoinRepository.recordLeave("-1001", new Date("2026-12-08T09:59:59Z"));
+
+    await expect(groupJoinRepository.claimUnsent()).resolves.toHaveLength(1);
+  });
+
+  it("tells about a new addition whose earlier leave arrives only after it", async () => {
+    // Joined, left, joined again; the leave is delivered last. The row of the first stay was
+    // still there for the second join, and the late leave must not erase the new notice.
+    await family();
+    await join("202");
+    await expect(groupJoinRepository.claimUnsent()).resolves.toHaveLength(1);
+
+    await join("202", "-1001", new Date("2026-12-08T10:10:00Z"));
+    await groupJoinRepository.recordLeave("-1001", new Date("2026-12-08T10:05:00Z"));
+
+    await expect(groupJoinRepository.claimUnsent()).resolves.toHaveLength(1);
+    // The same join delivered again changes nothing: it is told once.
+    await join("202", "-1001", new Date("2026-12-08T10:10:00Z"));
+    await expect(groupJoinRepository.claimUnsent()).resolves.toEqual([]);
   });
 
   it("stops listing a group once it is registered", async () => {
