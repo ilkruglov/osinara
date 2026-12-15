@@ -32,6 +32,7 @@ import {
   MODEL_STREAM_IDLE_TIMEOUT_MS,
   withResponseDeadlines,
 } from "./model-response-deadline.js";
+import { normalizeDeepSeekChatRequest } from "./deepseek/deepseek-chat-request.js";
 import { describeDeepSeekHttpError } from "./deepseek/deepseek-errors.js";
 import { normalizeDeepSeekResponsesRequest } from "./deepseek/deepseek-responses-request.js";
 import {
@@ -100,23 +101,15 @@ function normalizeDeepSeekThinkingRequest(
   options: ConfiguredLanguageModelOptions,
   init: RequestInit | undefined,
 ): RequestInit | undefined {
-  const reasoning =
-    options.transport.protocol === "openai-chat-completions" ? options.transport.reasoning : null;
+  // Whatever reasoning the config names, or none at all: DeepSeek thinks unless the request
+  // switches thinking off, and the body itself says whether it does.
   if (
     options.transport.protocol !== "openai-chat-completions" ||
-    options.transport.providerName !== "deepseek" ||
-    reasoning?.format !== "deepseek" ||
-    reasoning.type !== "effort" ||
-    typeof init?.body !== "string"
+    options.transport.providerName !== "deepseek"
   ) {
     return init;
   }
-
-  const body = JSON.parse(init.body) as Record<string, unknown>;
-  const thinking = body.thinking as { type?: unknown } | undefined;
-  if (thinking?.type !== "enabled" || body.tool_choice !== "auto") return init;
-  delete body.tool_choice;
-  return { ...init, body: JSON.stringify(body) };
+  return normalizeDeepSeekChatRequest(init);
 }
 
 function normalizeDeepSeekResponsesTransportRequest(
