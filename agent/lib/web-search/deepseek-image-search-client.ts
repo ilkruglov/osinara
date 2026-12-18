@@ -1,6 +1,6 @@
 /**
  * Search by image: one model call with the picture and DeepSeek's server search (plan 2026-12-03,
- * part 3).
+ * part 3; on the Responses API since 17 December 2026, like the chat itself).
  *
  * Export:
  * - `createDeepSeekImageSearchClient`: asks who or what is in a picture and where it comes from;
@@ -8,12 +8,17 @@
  *
  * Key constructs:
  * - DeepSeek searches by an image only inside a model call with `deepseek_web_search` declared, on
- *   a message that carries the image (api-docs.deepseek.com/guides/web_tools, 4 December 2026). The
- *   server search is not billed; the call costs its tokens, about 18 000 in (probe P7).
- * - The search counts only by the result of an image search (`kind` image_search or
- *   deep_image_search, as in probe P7) with at least one page, reported in `usage` too: a failed or
- *   empty image search, or pages a text search found for the model's own guess, would pass the guess
- *   off as found, which is what the separate vision call did on 22 November 2026 with a meme.
+ *   a message that carries the image (api-docs.deepseek.com/guides/web_tools, 4 and 17 December
+ *   2026). The server search is not billed; the call costs its tokens, about 16 000 in (probe of 17
+ *   December 2026, `.tmp/diag/dec17/`).
+ * - The search counts only by a completed image search call (`kind` image_search or
+ *   deep_image_search) with at least one page, reported in `usage` too: a failed or empty image
+ *   search, or pages a text search found for the model's own guess, would pass the guess off as
+ *   found, which is what the separate vision call did on 22 November 2026 with a meme.
+ * - The answer is the model's final text: a `commentary` message it wrote before a search would carry
+ *   its guess. Of more pages than it passes on, those the answer cites go first.
+ * - A refusal of DeepSeek's content review (`incomplete` with `content_filter`) is named, not taken
+ *   for "nothing found" or for pages without an answer (review of 17 December 2026).
  */
 import { AppError } from "../app-error.js";
 import { sliceText } from "../display-text.js";
@@ -26,7 +31,7 @@ import {
   webAddress,
 } from "../deepseek/deepseek-tool-api.js";
 
-const MESSAGES_URL = `${DEEPSEEK_API_ORIGIN}/anthropic/v1/messages`;
+const RESPONSES_URL = `${DEEPSEEK_API_ORIGIN}/responses`;
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const MAX_ANSWER_CHARACTERS = 4_000;
 const MAX_SOURCES = 8;
@@ -51,7 +56,7 @@ export interface ImageSearchResult {
   answer: string;
   found: boolean;
   sources: ImageSearchSource[];
-  /** The answer was cut: the model hit its token limit, or the answer was longer than we pass on. */
+  /** The answer was cut: the model did not finish it, or it was longer than we pass on. */
   truncated?: true;
 }
 
@@ -65,6 +70,14 @@ function failed(): AppError {
   return new AppError("AGENT_IMAGE_SEARCH_FAILED", "Поиск по картинке не выполнился");
 }
 
+function refused(): AppError {
+  console.warn(JSON.stringify({ code: "AGENT_IMAGE_SEARCH_REFUSED" }));
+  return new AppError(
+    "AGENT_IMAGE_SEARCH_REFUSED",
+    "DeepSeek отказался отвечать по этой картинке; скажи об этом человеку и не выдавай догадку за найденное",
+  );
+}
+
 function imageSearches(payload: Record<string, unknown>): number {
   const usage = record(payload.usage) ? payload.usage : {};
   const server = record(usage.server_tool_use) ? usage.server_tool_use : {};
@@ -72,40 +85,78 @@ function imageSearches(payload: Record<string, unknown>): number {
 }
 
 function parse(payload: unknown): ImageSearchResult {
-  if (!record(payload) || payload.type !== "message" || !Array.isArray(payload.content)) {
+  if (
+    !record(payload) ||
+    payload.object !== "response" ||
+    // "failed", or a state a call without `background` never returns.
+    (payload.status !== "completed" && payload.status !== "incomplete") ||
+    !Array.isArray(payload.output)
+  ) {
     throw unexpectedAnswer("AGENT_IMAGE_SEARCH", failed());
   }
+  if (
+    record(payload.incomplete_details) &&
+    payload.incomplete_details.reason === "content_filter"
+  ) {
+    throw refused();
+  }
   if (imageSearches(payload) === 0) return NOTHING_FOUND;
-  const blocks = payload.content.filter(record);
-  const sources: ImageSearchSource[] = [];
-  const seen = new Set<string>();
-  for (const block of blocks) {
-    if (block.type !== "web_search_tool_result" || !Array.isArray(block.content)) continue;
-    for (const item of block.content) {
-      if (!record(item) || item.type !== "web_search_result") continue;
-      // Only what the search by the picture found: a text search answers the model's own guess.
-      if (!IMAGE_SEARCH_KINDS.has(item.kind ?? block.kind)) continue;
-      const url = webAddress(item.url);
-      if (url === null || seen.has(url) || sources.length === MAX_SOURCES) continue;
-      seen.add(url);
-      sources.push({
-        site: typeof item.site_name === "string" && item.site_name ? item.site_name : null,
+  const items = payload.output.filter(record);
+  const pages = new Map<string, ImageSearchSource>();
+  for (const item of items) {
+    // Only what the search by the picture found: a text search answers the model's own guess.
+    if (
+      item.type !== "web_search_call" ||
+      item.status !== "completed" ||
+      !IMAGE_SEARCH_KINDS.has(item.kind) ||
+      !record(item.action) ||
+      !Array.isArray(item.action.sources)
+    ) {
+      continue;
+    }
+    for (const source of item.action.sources) {
+      if (!record(source)) continue;
+      const url = webAddress(source.url);
+      if (url === null || pages.has(url)) continue;
+      pages.set(url, {
+        site: typeof source.site_name === "string" && source.site_name ? source.site_name : null,
         title: sliceText(
-          typeof item.title === "string" && item.title ? item.title : url,
+          typeof source.title === "string" && source.title ? source.title : url,
           MAX_TITLE_CHARACTERS,
         ),
         url,
       });
     }
   }
-  if (sources.length === 0) return NOTHING_FOUND;
-  const text = blocks
-    .filter((block) => block.type === "text" && typeof block.text === "string")
-    .map((block) => block.text as string)
-    .join("")
-    .trim();
+  if (pages.size === 0) return NOTHING_FOUND;
+  const parts = items
+    .filter((item) => item.type === "message" && item.phase !== "commentary")
+    .flatMap((item) => (Array.isArray(item.content) ? item.content.filter(record) : []))
+    .filter((part) => part.type === "output_text");
+  // Where the answer first cites each page, in code points as DeepSeek counts them: the earliest go
+  // first, so the pages of the part we pass on stay when a cut tail cites more.
+  const firstCited = new Map<string, number>();
+  const texts: string[] = [];
+  let offset = 0;
+  for (const part of parts) {
+    for (const annotation of Array.isArray(part.annotations) ? part.annotations : []) {
+      if (!record(annotation) || annotation.type !== "url_citation") continue;
+      const url = webAddress(annotation.url);
+      if (url === null || !pages.has(url)) continue;
+      const at = offset + (typeof annotation.start_index === "number" ? annotation.start_index : 0);
+      const known = firstCited.get(url);
+      if (known === undefined || at < known) firstCited.set(url, at);
+    }
+    if (typeof part.text !== "string") continue;
+    texts.push(part.text);
+    // oxlint-disable-next-line no-misused-spread -- counts code points, as DeepSeek's indices do; nothing is cut
+    offset += [...part.text].length;
+  }
+  const at = (page: ImageSearchSource) => firstCited.get(page.url) ?? Number.MAX_SAFE_INTEGER;
+  const sources = [...pages.values()].sort((a, b) => at(a) - at(b)).slice(0, MAX_SOURCES);
+  const text = texts.join("").trim();
   const answer = sliceText(text, MAX_ANSWER_CHARACTERS);
-  const truncated = payload.stop_reason === "max_tokens" || answer.length < text.length;
+  const truncated = payload.status === "incomplete" || answer.length < text.length;
   return { answer, found: true, sources, ...(truncated ? { truncated: true as const } : {}) };
 }
 
@@ -127,34 +178,30 @@ export function createDeepSeekImageSearchClient(options: {
     const response = await postToolApi({
       abortSignal: input.abortSignal,
       body: {
-        max_tokens: 2_000,
-        messages: [
+        input: [
           {
             content: [
               {
-                source: {
-                  data: input.image.base64,
-                  media_type: input.image.mediaType,
-                  type: "base64",
-                },
-                type: "image",
+                image_url: `data:${input.image.mediaType};base64,${input.image.base64}`,
+                type: "input_image",
               },
-              { text: question, type: "text" },
+              { text: question, type: "input_text" },
             ],
             role: "user",
           },
         ],
+        instructions: SYSTEM,
+        max_output_tokens: 2_000,
         model: options.modelId,
+        reasoning: { effort: "none" },
         stream: false,
-        system: SYSTEM,
-        thinking: { type: "disabled" },
-        tools: [{ name: "deepseek_web_search", type: "deepseek_web_search" }],
+        tools: [{ type: "deepseek_web_search" }],
       },
       fetch: options.fetch,
-      headers: { "anthropic-version": "2023-06-01", "x-api-key": options.apiKey },
+      headers: { authorization: `Bearer ${options.apiKey}` },
       prefix: "AGENT_IMAGE_SEARCH",
       timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-      url: MESSAGES_URL,
+      url: RESPONSES_URL,
     });
     const payload = await readAnswerJson(response, {
       failure: failed(),

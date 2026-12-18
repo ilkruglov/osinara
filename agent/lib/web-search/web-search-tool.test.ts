@@ -66,29 +66,34 @@ const searchResponse = {
   results: [{ summary: "Документация Eve", title: "Eve", url: "https://eve.dev/docs" }],
 };
 const imageSearchResponse = {
-  content: [
+  object: "response",
+  output: [
     {
-      content: [
-        {
-          kind: "image_search",
-          title: "Мона Лиза",
-          type: "web_search_result",
-          url: "https://ru.wikipedia.org/wiki/Mona_Lisa",
-        },
-      ],
+      action: {
+        queries: [],
+        sources: [
+          { title: "Мона Лиза", type: "url", url: "https://ru.wikipedia.org/wiki/Mona_Lisa" },
+        ],
+        type: "search",
+      },
+      id: "srvtoolu_is_1",
       kind: "image_search",
-      tool_use_id: "s1",
-      type: "web_search_tool_result",
+      status: "completed",
+      type: "web_search_call",
     },
-    { text: "Это Мона Лиза.", type: "text" },
+    {
+      content: [{ annotations: [], text: "Это Мона Лиза.", type: "output_text" }],
+      role: "assistant",
+      type: "message",
+    },
   ],
-  type: "message",
+  status: "completed",
   usage: { server_tool_use: { tool_image_search: 1 } },
 };
 const fetch = vi.fn(async (url: unknown) =>
   String(url).endsWith("/v1/tools/fetch")
     ? Response.json({ content: "# Eve", title: "Eve" })
-    : String(url).endsWith("/anthropic/v1/messages")
+    : String(url).endsWith("/responses")
       ? Response.json(imageSearchResponse)
       : Response.json(searchResponse),
 );
@@ -249,10 +254,7 @@ describe("search_image execution surface", () => {
           { site: null, title: "Мона Лиза", url: "https://ru.wikipedia.org/wiki/Mona_Lisa" },
         ],
       });
-      expect(fetch).toHaveBeenCalledWith(
-        "https://api.deepseek.com/anthropic/v1/messages",
-        expect.anything(),
-      );
+      expect(fetch).toHaveBeenCalledWith("https://api.deepseek.com/responses", expect.anything());
     },
   );
 
