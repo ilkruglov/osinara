@@ -20,6 +20,8 @@ export interface ImageGenerationRequest {
   quality: ImageQuality;
   size: ImageSize;
   referenceImages?: readonly ImageReference[];
+  /** The turn's own signal: a turn cancelled while its sources were prepared orders nothing. */
+  abortSignal?: AbortSignal;
   /**
    * Called once a provider has accepted a job, before the outcome is known: the caller keeps the
    * job next to its own operation so an unknown outcome can be reconciled with the provider later.

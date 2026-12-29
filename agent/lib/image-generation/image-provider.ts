@@ -15,7 +15,7 @@ import sharp from "sharp";
 import { AppError } from "../app-error.js";
 import { validateVisionImageBytes } from "../attachments/telegram-vision-attachment.js";
 import { ModelFacingError } from "../model-facing-error.js";
-import { IMAGE_DECODE_PIXEL_LIMIT } from "./image-editing-input.js";
+import { IMAGE_DECODE_PIXEL_LIMIT } from "../attachments/image-decode-queue.js";
 import type {
   GeneratedImage,
   ImageGenerationRequest,

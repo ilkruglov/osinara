@@ -334,6 +334,7 @@ export function createGenerateImageTool(
           generatedImage = await dependencies.client.generate({
             ...request,
             ...(referenceImages === undefined ? {} : { referenceImages }),
+            abortSignal: ctx.abortSignal,
             // The accepted job is kept next to the operation so an unknown outcome can be checked
             // against the provider; a ledger hiccup must not fail a job that is already running.
             onProviderJob: async (job) => {

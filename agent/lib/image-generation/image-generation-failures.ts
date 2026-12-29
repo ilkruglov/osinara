@@ -10,6 +10,8 @@
  * - `correctableInputError`: a refusal the model may correct by changing its call, told the same
  *   way the first time (with its own reason, and the exact field when known) and on a replay of
  *   that call.
+ * - `sourcesBusyError`: the sources wait behind a stuck decode; nothing was sent or billed.
+ * - `turnCancelledError`: the turn was cancelled before the paid request went out.
  */
 import { AppError, isAppError } from "../app-error.js";
 import { ModelFacingError } from "../model-facing-error.js";
@@ -54,12 +56,45 @@ export function correctableInputError(
   });
 }
 
+/** Nothing was made, and the model does not call again by itself. */
+function nothingMade(
+  code: string,
+  reason: string,
+  correction = "Не повторяйте этот вызов автоматически: картинки нет. Новый вызов делайте только по новой просьбе пользователя.",
+): ModelFacingError {
+  return new ModelFacingError({
+    category: "operation",
+    code,
+    correction,
+    reason,
+    retryable: false,
+    sideEffectStatus: "not_started",
+  });
+}
+
+const SOURCES_BUSY = "AGENT_IMAGE_EDITING_BUSY";
+const TURN_CANCELLED = "AGENT_IMAGE_GENERATION_CANCELLED";
+
+/** The sources were not even opened: another picture holds the one decode of the process. */
+export function sourcesBusyError(): ModelFacingError {
+  return nothingMade(
+    SOURCES_BUSY,
+    "Исходники сейчас не открываются: предыдущая картинка обрабатывается слишком долго",
+    "Не повторяй вызов сам: скажи, что картинки сейчас обрабатываются медленно, и предложи попросить ещё раз через минуту.",
+  );
+}
+
+export function turnCancelledError(): ModelFacingError {
+  return nothingMade(TURN_CANCELLED, "Ход отменён до отправки запроса: картинка не заказана");
+}
+
 /** Provider outcomes after which nothing was made: the operation fails instead of staying open. */
-const DEFINITIVE_FAILURES = new Set([
-  "AGENT_IMAGE_EDITING_INPUT_INVALID",
+const DEFINITIVE_FAILURES = new Set<string>([
+  SOURCES_BUSY,
+  TURN_CANCELLED,
+  ...Object.keys(CORRECTABLE),
   "AGENT_IMAGE_GENERATION_CONFIG_INVALID",
   "AGENT_IMAGE_GENERATION_PROVIDER_UNAVAILABLE",
-  "AGENT_IMAGE_GENERATION_REJECTED",
 ]);
 
 export function terminalReservationError(
@@ -74,15 +109,8 @@ export function terminalReservationError(
   // A failed call is definitive: nothing was made, so the model must not hear the generic "it may
   // have been billed". A refusal it could correct stays correctable once, as it was the first time.
   if (isCorrectable(reservation.errorCode)) return correctableInputError(reservation.errorCode);
-  return new ModelFacingError({
-    category: "operation",
-    code: reservation.errorCode,
-    correction:
-      "Не повторяйте этот вызов автоматически: картинки нет. Новый вызов делайте только по новой просьбе пользователя.",
-    reason: "Прошлая генерация этого вызова завершилась ошибкой",
-    retryable: false,
-    sideEffectStatus: "not_started",
-  });
+  if (reservation.errorCode === SOURCES_BUSY) return sourcesBusyError();
+  return nothingMade(reservation.errorCode, "Прошлая генерация этого вызова завершилась ошибкой");
 }
 
 export async function settleProviderFailure(

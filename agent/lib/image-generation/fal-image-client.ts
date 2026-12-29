@@ -13,6 +13,9 @@
  *   (the deadline passed, fal's answers failed, the ledger failed) it asks fal to cancel the job,
  *   the cancel bounded on its own (`cancelTimeoutMs`) and its failure dropped. The signal is
  *   aborted when the call ends, which cuts off anything of the job still running.
+ * - The turn's signal is asked once, right before the submit: the sources wait for their turn in the
+ *   process's decode queue, and a turn cancelled meanwhile must not pay. After the submit the job
+ *   is paid for, and a cancelled turn no longer stops it.
  * - One submit per call, never repeated: a second one after fal accepted the job would order a
  *   second paid picture. A connection that never opened (refused, unknown host, connect timeout, a
  *   refused TLS certificate, on every address of the host) sent nothing: an outage. The job is
@@ -48,6 +51,7 @@ import {
   STATUS_RETRIES,
   type QueueAnswer,
 } from "./fal-queue-transport.js";
+import { turnCancelledError } from "./image-generation-failures.js";
 import {
   ambiguous,
   imageFromDataUri,
@@ -342,6 +346,7 @@ export function createFalImageClient(options: {
         }
         request.image_urls = urls;
       }
+      if (input.abortSignal?.aborted) throw turnCancelledError();
       const ended = new AbortController();
       const signal = deadlineSignal(timeoutMs, ended.signal);
       // fal keeps a job under its app, the endpoint's first two segments (SDK `parseEndpointId`).

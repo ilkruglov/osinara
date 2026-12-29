@@ -18,6 +18,7 @@ vi.mock("./image-generation/image-generation-availability.js", () => ({
 
 import { AppError } from "./app-error.js";
 import { IMAGE_SOURCES_MAX, imageSourcesSchema } from "./image-generation/image-source-schema.js";
+import { sourcesBusyError } from "./image-generation/image-generation-failures.js";
 import { rejected, unavailable } from "./image-generation/image-provider.js";
 import { ModelFacingError } from "./model-facing-error.js";
 import { createGenerateImageTool } from "./tools/generate_image.js";
@@ -188,13 +189,16 @@ describe("generate_image", () => {
     const deps = dependencies();
     const tool = createGenerateImageTool(deps as never);
     const images = [{ path: "photos/source.png", scope: "group" }];
-    await tool.execute({ ...INPUT, images }, context());
+    const turn = new AbortController();
+    await tool.execute({ ...INPUT, images }, { ...context(), abortSignal: turn.signal });
     expect(deps.readImage).toHaveBeenCalledWith(
       expect.objectContaining({ groupId: "group-1" }),
       images[0],
     );
     expect(deps.client.generate).toHaveBeenCalledWith(
       expect.objectContaining({
+        // The client asks it before the paid submit: the sources may wait for their turn.
+        abortSignal: turn.signal,
         referenceImages: [{ bytes: Buffer.from("original"), mediaType: "image/png" }],
       }),
     );
@@ -515,6 +519,8 @@ describe("generate_image", () => {
     ["AGENT_IMAGE_GENERATION_REJECTED", { category: "input", retryable: true }],
     ["AGENT_IMAGE_EDITING_INPUT_INVALID", { category: "input", retryable: true }],
     ["AGENT_IMAGE_GENERATION_PROVIDER_UNAVAILABLE", { category: "operation", retryable: false }],
+    // The first refusal says to ask again in a minute: the replay says the same.
+    ["AGENT_IMAGE_EDITING_BUSY", sourcesBusyError().contract],
   ])("does not regenerate a failed %s reservation", async (errorCode, contract) => {
     const deps = dependencies();
     deps.operations.begin.mockResolvedValue({ errorCode, state: "failed" });
