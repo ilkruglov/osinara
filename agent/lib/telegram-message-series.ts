@@ -23,6 +23,7 @@ import {
   isTelegramSlashCommand,
   telegramMessageText,
 } from "./telegram-message-policy.js";
+import { readTelegramRefusedMedia } from "./telegram-refused-media.js";
 
 export const TELEGRAM_SERIES_MAX_MESSAGES = 10;
 export const TELEGRAM_SERIES_MARKER_KEY = "osinara_series";
@@ -49,9 +50,20 @@ export type TelegramSeriesMarker =
   | {
       addressed: boolean;
       earlierUpdateIds?: string[];
+      /** Some message of it would go on with a conversation by itself. */
+      followsUp: boolean;
       role: "current";
       telegramMessageIds: string[];
+      /** What its messages say, for a last one that came without a word. */
+      words: string;
     };
+
+/** A refused photo or file, and anything else refused inside an album: one album is one answer. */
+function refusedAlbumMember(message: TelegramMessage): boolean {
+  const kind = readTelegramRefusedMedia(message.raw)?.kind;
+  if (kind === undefined) return false;
+  return kind === "photo" || kind === "document" || Object.hasOwn(message.raw, "media_group_id");
+}
 
 export function isSeriesEligible(update: TelegramUpdate, botUsername: string): boolean {
   if (update.kind !== "message") return false;
@@ -65,7 +77,7 @@ export function isSeriesEligible(update: TelegramUpdate, botUsername: string): b
   // A PDF, Word or PowerPoint file goes into its own turn's request (plan 2026-12-03, part 2).
   if (media === "unsupported_media" || media === "office_document_candidate") return false;
   const text = telegramMessageText(message).trim();
-  if (media === "none" && !text) return false;
+  if (media === "none" && !text && !refusedAlbumMember(message)) return false;
   if (isTelegramSlashCommand(text)) return false;
   // Replies and mentions that point at someone other than this bot are that person's thread, by
   // the rule the follow-up window applies too (a forum topic's root is no reply).
@@ -119,8 +131,10 @@ export function readTelegramSeriesMarker(
     return {
       addressed: marker.addressed,
       ...earlier,
+      followsUp: marker.followsUp === true,
       role: "current",
       telegramMessageIds: marker.telegramMessageIds as string[],
+      words: typeof marker.words === "string" ? marker.words : "",
     };
   }
   return null;

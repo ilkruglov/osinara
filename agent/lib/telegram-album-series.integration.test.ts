@@ -59,7 +59,7 @@ function drainOnce(burst: { maxWaitMilliseconds: number; quietMilliseconds: numb
     };
   };
   const ingress = createTelegramDurableIngress({
-    acceptMedia: async () => true,
+    acceptMedia: async () => "accepted",
     authorizeVoice: async () => false,
     botUsername: "osinara_bot",
     handleSoftwareUpdateCallback: async () => false,

@@ -54,7 +54,8 @@ function emoji(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? sliceText(value.trim(), 32) : undefined;
 }
 
-function seconds(value: unknown): number | undefined {
+/** A duration as Telegram sends it, in whole seconds. */
+export function telegramSeconds(value: unknown): number | undefined {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : undefined;
 }
 
@@ -88,7 +89,7 @@ function contact(raw: Record<string, unknown>): TelegramNonTextContent | null {
   return { kind: "contact", name, phoneNumber: text(value.phone_number, 50) };
 }
 
-function place(message: TelegramMessage): TelegramNonTextContent | null {
+function place(message: Pick<TelegramMessage, "chat" | "raw">): TelegramNonTextContent | null {
   // A private location is already its text: coordinates there go to the model once.
   if (message.chat.type === "private") return null;
   const venue = asRecord(message.raw.venue);
@@ -110,19 +111,21 @@ function place(message: TelegramMessage): TelegramNonTextContent | null {
   };
 }
 
-export function telegramNonTextContent(message: TelegramMessage): TelegramNonTextContent | null {
+export function telegramNonTextContent(
+  message: Pick<TelegramMessage, "chat" | "raw">,
+): TelegramNonTextContent | null {
   const raw = message.raw;
   const field = (name: string) => asRecord(raw[name]);
   if (field("sticker")) return { emoji: emoji(field("sticker")?.emoji), kind: "sticker" };
   // Checked before the document: Telegram sends an animation with a `document` field too.
   if (field("animation")) return { kind: "animation" };
   for (const kind of ["video", "video_note"] as const) {
-    if (field(kind)) return { durationSeconds: seconds(field(kind)?.duration), kind };
+    if (field(kind)) return { durationSeconds: telegramSeconds(field(kind)?.duration), kind };
   }
   const audio = field("audio");
   if (audio) {
     return {
-      durationSeconds: seconds(audio.duration),
+      durationSeconds: telegramSeconds(audio.duration),
       kind: "audio",
       performer: text(audio.performer),
       title: text(audio.title),

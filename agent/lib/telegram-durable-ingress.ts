@@ -28,12 +28,12 @@ import { telegramIngressMaxConcurrentDrains } from "./telegram-ingress-concurren
 import type {
   TelegramIngressClaim,
   TelegramIngressRepository,
+  TelegramMediaDecision,
 } from "./telegram-ingress-contract.js";
 import { sendTelegramFailureNotice } from "./telegram-failure-notice.js";
 import { telegramIngressRepository } from "./telegram-ingress-repository.js";
 import {
   classifyTelegramInboundMedia,
-  hasTelegramRawMediaBesidesLifted,
   isMessageAddressedToBot,
   telegramMessageText,
   type TelegramInboundMediaKind,
@@ -61,16 +61,17 @@ import {
 } from "./whisper/telegram-whisper.js";
 import {
   normalizeRichMessage,
-  richMediaIsLifted,
-  richMessagePlainText,
+  richMediaBlocks,
   withoutRichMediaBlocks,
 } from "./telegram-rich-message.js";
 import { parseQueuedTelegramUpdate } from "./telegram-queued-update.js";
+import { describeRefusedMedia, refusedMediaAsksNothing } from "./telegram-refused-media.js";
 import { withTelegramUpdateMarker } from "./telegram-update-marker.js";
 import type { TelegramPrivateBurstPolicy } from "./telegram-ingress-contract.js";
 import { telegramRepository } from "./telegram-repository.js";
 import {
   createVoiceFollowUpCheck,
+  mayFollowUp,
   telegramFollowUpWindowRepository,
 } from "./telegram-follow-up-window.js";
 import { noteInboundTelegramMessage } from "./telegram-reachability/reachability-guard.js";
@@ -103,8 +104,8 @@ interface DurableIngressDependencies {
     message: Pick<TelegramMessage, "chat">,
     updateId: string,
     mediaKind: Exclude<TelegramInboundMediaKind, "none">,
-    textFallback: boolean,
-  ): Promise<boolean>;
+    describable: boolean,
+  ): Promise<TelegramMediaDecision>;
   authorizeVoice(message: Pick<TelegramMessage, "chat" | "from">): Promise<boolean>;
   botUsername: string;
   /** An unaddressed group voice inside the follow-up window is transcribed; absent, none is. */
@@ -260,7 +261,10 @@ async function waitForSessionBoundary(
 
 /** A caption calls Mia as a text does: an album is often addressed only in its first caption. */
 function addressedByTextOrCaption(message: TelegramMessage, botUsername: string): boolean {
-  return isMessageAddressedToBot({ ...message, text: telegramMessageText(message) }, botUsername);
+  return (
+    !refusedMediaAsksNothing(message) &&
+    isMessageAddressedToBot({ ...message, text: telegramMessageText(message) }, botUsername)
+  );
 }
 
 function withCaptionlessAttachmentText(update: TelegramUpdate): TelegramUpdate {
@@ -418,10 +422,15 @@ export function createTelegramDurableIngress(dependencies: DurableIngressDepende
           item.claim.seriesAddressed ||
           addressedByTextOrCaption(messages[index]!, dependencies.botUsername),
       ),
+      followsUp: messages.some((message) => mayFollowUp(message, dependencies.botUsername)),
       // The ordinary turn checks these against messages a running turn already showed to the model.
       earlierUpdateIds: series.slice(0, -1).map((item) => item.claim.updateId),
       role: "current",
       telegramMessageIds: messages.slice(0, -1).map((message) => message.messageId),
+      words: messages
+        .map((message) => telegramMessageText(message).trim())
+        .filter(Boolean)
+        .join("\n"),
     };
   }
 
@@ -746,22 +755,26 @@ export function createTelegramDurableIngress(dependencies: DurableIngressDepende
     }
     const mediaKind =
       update.kind === "message" ? classifyTelegramInboundMedia(update.message) : "none";
-    // Only the one file lifted out of a rich post may be refused while its text goes on: the
-    // lifted file is then the message's only media. Any other media next to rich text (a voice
-    // field, a second file) keeps the full refusal, because the text-only shape below removes
-    // rich blocks alone and would leave that media in the stored update.
-    const textFallback =
+    // A rich post passes as text when no one file was lifted from it; what it carries meets the
+    // gate too, so a group that may not read it learns that something came.
+    const gateKind =
+      mediaKind === "none" &&
       update.kind === "message" &&
-      update.message.attachments.length === 1 &&
-      !hasTelegramRawMediaBesidesLifted(update.message.raw) &&
-      richMediaIsLifted(update.message.raw) &&
-      richMessagePlainText(update.message.raw) !== null;
-    let payload: Record<string, unknown> = context.raw;
+      richMediaBlocks(update.message.raw).length > 0
+        ? "unsupported_media"
+        : mediaKind;
+    // What reaches the chat when the file may not: the words and a note of what came.
+    const described = gateKind === "none" ? null : describeRefusedMedia(context.raw);
     // External media is acknowledged before durable storage, download, transcription, or Eve dispatch.
-    const mediaRefused =
-      update.kind === "message" &&
-      mediaKind !== "none" &&
-      !(await dependencies.acceptMedia(update.message, incomingUpdateId, mediaKind, textFallback));
+    const decision =
+      update.kind === "message" && gateKind !== "none"
+        ? await dependencies.acceptMedia(
+            update.message,
+            incomingUpdateId,
+            gateKind,
+            described !== null,
+          )
+        : "accepted";
     // Even a refused file proves the chat still reaches the bot; a button press is not recorded.
     if (update.kind === "message") {
       await dependencies.noteInboundMessage?.({
@@ -770,17 +783,18 @@ export function createTelegramDurableIngress(dependencies: DurableIngressDepende
         updateId: incomingUpdateId,
       });
     }
-    if (mediaRefused) {
-      // The file of a rich post stays out, its text still reaches the chat: the stored update
-      // keeps the paragraphs and no file reference, so no later read can lift it.
-      if (!textFallback) return new Response("ok");
-      payload = withoutRichMediaBlocks(context.raw);
-    }
-    // A rich post that lifted nothing (two files, a video) is text for the chat: its file
-    // references are dropped from the stored update too, so nothing can read them later.
-    if (update.kind === "message" && mediaKind === "none")
+    let payload: Record<string, unknown> = context.raw;
+    if (decision === "described" && described !== null) {
+      payload = described;
+    } else if (decision !== "accepted") {
+      return new Response("ok");
+    } else if (update.kind === "message" && mediaKind === "none") {
+      // A rich post that lifted nothing (two files, a video) is text for the chat: its file
+      // references are dropped from the stored update too, so nothing can read them later.
       payload = withoutRichMediaBlocks(payload);
-    const voice = voiceMetadata(context.raw);
+    }
+    // Read from what is stored: a refused voice has no file left to transcribe.
+    const voice = voiceMetadata(payload);
     await dependencies.repository.enqueue({
       continuationKey: queueKey(update),
       payload,
@@ -802,12 +816,12 @@ export function createTelegramDurableIngress(dependencies: DurableIngressDepende
 const authorizeTelegramVoice = createTelegramVoiceAuthorizer(telegramRepository);
 
 export const handleTelegramDurableIngress = createTelegramDurableIngress({
-  acceptMedia(message, incomingUpdateId, mediaKind, textFallback) {
+  acceptMedia(message, incomingUpdateId, mediaKind, describable) {
     return telegramIngressRepository.acceptMedia({
       chatId: message.chat.id,
       chatType: message.chat.type,
+      describable,
       mediaKind,
-      textFallback,
       updateId: incomingUpdateId,
     });
   },

@@ -30,7 +30,7 @@ import {
   formatTelegramAttachmentReferences,
 } from "./telegram-on-message-context.js";
 import { escapeUntrustedContextJson } from "./untrusted-context-json.js";
-import { telegramForwardMarker, withForwardMarker } from "./telegram-message-policy.js";
+import { markedTelegramText, readTelegramRefusedMedia } from "./telegram-refused-media.js";
 import {
   telegramNonTextContent,
   type TelegramNonTextContent,
@@ -46,6 +46,12 @@ import {
   type TurnDocuments,
 } from "./attachments/telegram-turn-documents.js";
 
+/** What answers an open question: the person's words, or the note of a file sent without any. */
+function answerText(message: TelegramMessage): string {
+  const words = message.text || message.caption;
+  return words.trim() ? words : (readTelegramRefusedMedia(message.raw)?.note ?? words);
+}
+
 /**
  * Eve 0.40 answers an open question with the raw reply text and drops the prepared envelope
  * (`dispatchMessage` in vendor/eve/dist/src/public/channels/telegram/telegramChannel.js); the
@@ -59,7 +65,7 @@ export function envelopeReplacedByReplyText(
   return (
     replyHandling !== "message" &&
     message.replyToMessage?.from?.isBot === true &&
-    (message.text || message.caption).trim().length > 0
+    answerText(message).trim().length > 0
   );
 }
 
@@ -150,7 +156,10 @@ export function buildTelegramTurnResult(input: {
   const answerContent = answersOpenQuestion ? telegramNonTextContent(input.message) : null;
   if (answerContent) context.push(formatAnswerContent(answerContent));
   context.push(...input.memoryContext);
-  const forward = telegramForwardMarker(input.message.raw);
+  const answer = input.message.text || input.message.caption;
+  const markedAnswer = answersOpenQuestion
+    ? markedTelegramText(input.message.raw, answer.trim() && answer)
+    : answer;
 
   return {
     auth: {
@@ -228,9 +237,7 @@ export function buildTelegramTurnResult(input: {
       turnDocumentParts(input.turnDocuments.documents),
     ),
     ...(input.replyHandling === undefined ? {} : { replyHandling: input.replyHandling }),
-    // A forward answering Mia's question: Eve answers with this text, the mark of the forward kept.
-    ...(forward !== null && answersOpenQuestion
-      ? { replyText: withForwardMarker(forward, input.message.text || input.message.caption) }
-      : {}),
+    // A forward or a refused file answering Mia's question: Eve answers with this text, marks kept.
+    ...(markedAnswer === answer ? {} : { replyText: markedAnswer }),
   };
 }

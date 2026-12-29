@@ -43,7 +43,7 @@ function ephemeralPayload(text = "/whisper о чём спор?"): Record<string,
 
 function storage() {
   return {
-    acceptMedia: vi.fn().mockResolvedValue(true),
+    acceptMedia: vi.fn().mockResolvedValue("accepted"),
     beginDispatch: vi.fn(),
     beginVoiceTranscription: vi.fn(),
     claimFollowing: vi.fn().mockResolvedValue([]),
@@ -73,7 +73,7 @@ function ingress(
   whisper?: { close: ReturnType<typeof vi.fn>; open: ReturnType<typeof vi.fn> },
 ) {
   return createTelegramDurableIngress({
-    acceptMedia: vi.fn().mockResolvedValue(true),
+    acceptMedia: vi.fn().mockResolvedValue("accepted"),
     authorizeVoice: vi.fn(),
     botUsername: "osinara_bot",
     handleSoftwareUpdateCallback: vi.fn().mockResolvedValue(false),

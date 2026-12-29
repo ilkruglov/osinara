@@ -28,7 +28,7 @@ import { groupCanonicalContinuationToken } from "./sessions/group-canonical-toke
 import type { bindTelegramConversationTimeline } from "./telegram-conversation-timeline.js";
 import type { TelegramAttachmentReference } from "./telegram-group-journal-context.js";
 import { telegramSenderTag, type TelegramInboundActor } from "./telegram-inbound-actor.js";
-import { telegramForwardMarker, withForwardMarker } from "./telegram-message-policy.js";
+import { markedTelegramText, readTelegramRefusedMedia } from "./telegram-refused-media.js";
 import type { TelegramSeriesMarker } from "./telegram-message-series.js";
 import {
   telegramAttachmentScope,
@@ -102,6 +102,20 @@ export async function persistPrivateAttachments(input: {
     messageId: message.messageId,
     scope: telegramAttachmentScope(decision),
   });
+}
+
+/**
+ * What memory is asked about: the message, else the words of its series (a question and then a
+ * photo without a word), else the note of a refused file, as an open one asks by its placeholder.
+ */
+function memoryQuery(
+  message: TelegramMessage,
+  text: string,
+  series: TelegramSeriesMarker | null,
+): string {
+  if (text.trim()) return text;
+  const words = series?.role === "current" ? series.words : "";
+  return words || (readTelegramRefusedMedia(message.raw)?.note ?? "");
 }
 
 export async function prepareTelegramTurn(
@@ -217,7 +231,7 @@ export async function prepareTelegramTurn(
     ...(input.followUpWithoutAddress ? { followUpWithoutAddress: true } : {}),
     groupId: group?.groupId ?? null,
     // The model reads a forward as someone else's words; routing above read the plain text.
-    messageText: withForwardMarker(telegramForwardMarker(message.raw), dispatchText),
+    messageText: markedTelegramText(message.raw, dispatchText),
     messageThreadId: forumTopicId,
     ...(nonTextContent === null ? {} : { nonTextContent }),
     ...(replyQuotedText === null ? {} : { replyQuotedText }),
@@ -275,7 +289,7 @@ export async function prepareTelegramTurn(
     applicationSessionId: appSession.id,
     conversationId: conversation.id,
     explicitMentionTelegramUserIds: profileSignals.explicitMentionTelegramUserIds,
-    query: dispatchText,
+    query: memoryQuery(message, dispatchText, series),
     replyTelegramUserId: profileSignals.replyTelegramUserId,
     replyTimelineSequence: inboundTimeline.replyToSequenceId,
     timelineEntryId: inboundTimeline.entryId,

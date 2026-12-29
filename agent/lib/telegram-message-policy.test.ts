@@ -12,7 +12,6 @@ import { describe, expect, it } from "vitest";
 
 import {
   classifyTelegramInboundMedia,
-  hasTelegramRawMediaBesidesLifted,
   hasTelegramInboundMedia,
   isMessageAddressedToBot,
   mentionsAnotherUsername,
@@ -289,24 +288,6 @@ describe("classifyTelegramInboundMedia", () => {
         raw: { document, rich_message: { blocks: [{ document, type: "document" }] } },
       }),
     ).toBe("text_document_candidate");
-    expect(
-      hasTelegramRawMediaBesidesLifted({
-        document,
-        rich_message: { blocks: [{ document, type: "document" }] },
-      }),
-    ).toBe(false);
-    expect(
-      hasTelegramRawMediaBesidesLifted({
-        document,
-        rich_message: { blocks: [{ document, type: "document" }] },
-        voice: { file_id: "v" },
-      }),
-    ).toBe(true);
-    expect(
-      hasTelegramRawMediaBesidesLifted({
-        rich_message: { blocks: [{ type: "video", video: { file_id: "v1" } }] },
-      }),
-    ).toBe(true);
   });
 
   it("classifies text, one native photo, and unsupported media explicitly", () => {

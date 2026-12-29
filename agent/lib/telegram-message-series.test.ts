@@ -277,16 +277,20 @@ describe("series marker", () => {
   it("travels inside the raw message and reads back exactly", () => {
     const current = withSeriesMarker(update({}) as never, {
       addressed: true,
+      followsUp: false,
       role: "current",
       telegramMessageIds: ["1", "2"],
+      words: "вопрос",
     });
     expect(current.kind).toBe("message");
     if (current.kind !== "message") return;
     expect(current.message.text).toBe("обычный текст");
     expect(readTelegramSeriesMarker(current.message.raw)).toEqual({
       addressed: true,
+      followsUp: false,
       role: "current",
       telegramMessageIds: ["1", "2"],
+      words: "вопрос",
     });
     const context = withSeriesMarker(update({}) as never, { role: "context" });
     if (context.kind !== "message") return;

@@ -37,6 +37,7 @@ import { deliverPendingMemoryThreadNotice } from "./telegram-memory-thread-notic
 import { verifiedTelegramProfileSignals } from "./telegram-profile-subjects.js";
 import { sameTelegramGroupPolicy } from "./telegram-group-policy-snapshot.js";
 import { persistPrivateAttachments, prepareTelegramTurn } from "./telegram-turn-preparation.js";
+import { refusedMediaAsksNothing } from "./telegram-refused-media.js";
 import { telegramReplyContinuationTokens } from "./telegram-reply-routing.js";
 import { authorizeTelegramReply } from "./telegram-reply-authorization.js";
 import { telegramReplyAttachmentTarget } from "./telegram-reply-attachment.js";
@@ -86,9 +87,10 @@ export function createTelegramMessageHandler(repositories: TelegramMessageReposi
     // run are journaled without a turn, and the last one answers the whole run.
     const series = readTelegramSeriesMarker(message.raw);
     const seriesContext = series?.role === "context";
-    if (series?.role === "current" && series.addressed) addressed = true;
     // A member its series returned to the queue alone keeps the address of the caption that called Mia.
-    if (wasAddressedInSeries(message.raw)) addressed = true;
+    const addressedInSeries =
+      (series?.role === "current" && series.addressed) || wasAddressedInSeries(message.raw);
+    if (addressedInSeries) addressed = true;
     const unsupportedGroupSlashCommand =
       message.chat.type !== "private" && isTelegramSlashCommand(routingText);
     // Mode `all`: a person Mia has just answered goes on without addressing her (plan
@@ -100,7 +102,11 @@ export function createTelegramMessageHandler(repositories: TelegramMessageReposi
 
     const invitationCode = Object.hasOwn(message.raw, "voice")
       ? null
-      : parseInvitationStartCommand(message.text, botUsername);
+      : parseInvitationStartCommand(
+          // In a group a leaked link is dropped wherever it stands, a caption included.
+          message.chat.type === "private" ? message.text : dispatchText,
+          botUsername,
+        );
     if (invitationCode && message.chat.type !== "private") {
       // Leaked deep links in any group are dropped silently before identity or session work.
       return null;
@@ -197,13 +203,17 @@ export function createTelegramMessageHandler(repositories: TelegramMessageReposi
           "AGENT_TELEGRAM_TIMELINE_REPLY_ROUTE_MISSING: Для подтверждённого ответа в истории отсутствует Telegram-маршрут",
         );
       }
+      // A sticker or a video this chat may not open, sent in reply without a word, asks nothing:
+      // it stays in the feed (owner, 29 December 2026).
+      if (refusedMediaAsksNothing(message) && !addressedInSeries) addressed = false;
       if (
         !addressed &&
         !seriesContext &&
         !journalDuplicate &&
         group.messageMode === "all" &&
         actor.kind === "telegram_user" &&
-        mayFollowUp(message, botUsername) &&
+        // A question and then a photo without a word are one series: the question goes on.
+        (mayFollowUp(message, botUsername) || (series?.role === "current" && series.followsUp)) &&
         // A voice the ingress did not transcribe (its window check failed) has nothing to answer:
         // the transcript is its text, a caption alone is not what was said.
         !(Object.hasOwn(message.raw, "voice") && !message.text.trim()) &&

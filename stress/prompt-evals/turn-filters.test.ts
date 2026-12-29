@@ -12,6 +12,10 @@ import {
   telegramForwardMarker,
   withForwardMarker,
 } from "../../agent/lib/telegram-message-policy.js";
+import {
+  describeRefusedMedia,
+  markedTelegramText,
+} from "../../agent/lib/telegram-refused-media.js";
 import { isAddressedToMia } from "./turn-filters.js";
 
 const envelope = (text: string, sender = "Yuri") =>
@@ -36,6 +40,24 @@ describe("isAddressedToMia", () => {
     expect(isAddressedToMia(envelope("химия и алхимия"))).toBe(false);
     expect(isAddressedToMia(envelope("ну и ладно", "Мия"))).toBe(false);
     expect(isAddressedToMia("без текущего сообщения")).toBe(false);
+  });
+
+  // The note of a refused attachment names a file, which is no address either.
+  it("does not count a name in the note of a refused attachment", () => {
+    const sent = (content: Record<string, unknown>, text: string) => {
+      const stored = describeRefusedMedia({
+        message: { chat: { id: -1 }, ...content },
+        update_id: 1,
+      });
+      return envelope(markedTelegramText(stored?.message as Record<string, unknown>, text));
+    };
+    const file = { document: { file_id: "f", file_name: "Мия.md" } };
+
+    expect(isAddressedToMia(sent(file, "продолжим?"))).toBe(false);
+    expect(isAddressedToMia(sent(file, "Мия, продолжим?"))).toBe(true);
+    expect(isAddressedToMia(sent({ sticker: { emoji: "😂", file_id: "s" } }, "Мия?"))).toBe(true);
+    // Words in brackets are a person's own.
+    expect(isAddressedToMia(envelope("[стикеры для Мии] Какие выбрать?"))).toBe(true);
   });
 
   // The mark of a forward names its origin, which is no address (review, 26 November 2026).

@@ -7,6 +7,7 @@
  * - `richQuoteText`: the text of a quote chosen from a rich message (`quote.rich_texts`, one
  *   element per quoted block, joined by a line break as Telegram counts them).
  * - `withRichMessageText`: fills an inbound update's empty `text` from its rich blocks.
+ * - `richMediaBlocks`: every attachment among its blocks.
  * - `richMessageMedia`: the one photo or document a rich message carries, in Telegram's shape.
  * - `normalizeRichMessage`: text from blocks plus that file lifted into `raw.photo` or
  *   `raw.document` and one Eve attachment, so the media gate, the vision path and the attachment
@@ -217,10 +218,9 @@ function isMediaBlock(block: JsonRecord): boolean {
   return typeof block.type === "string" && RICH_MEDIA_BLOCKS.has(block.type);
 }
 
-function mediaBlocks(raw: JsonRecord): JsonRecord[] | null {
-  const blocks = record(raw.rich_message)?.blocks;
-  if (!Array.isArray(blocks)) return null;
-  return allBlocks(blocks).filter(isMediaBlock);
+/** The attachments among the blocks of a rich message, in reading order. */
+export function richMediaBlocks(raw: JsonRecord): JsonRecord[] {
+  return allBlocks(record(raw.rich_message)?.blocks).filter(isMediaBlock);
 }
 
 /**
@@ -228,8 +228,8 @@ function mediaBlocks(raw: JsonRecord): JsonRecord[] | null {
  * audio or an animation block is never lifted: Eve has no reader for it and the chat keeps the text.
  */
 export function richMessageMedia(raw: JsonRecord): RichMessageMedia | null {
-  const media = mediaBlocks(raw);
-  if (media === null || media.length !== 1) return null;
+  const media = richMediaBlocks(raw);
+  if (media.length !== 1) return null;
   const block = media[0]!;
   if (block.type === "photo" && Array.isArray(block.photo)) {
     const sizes = block.photo.map(record);

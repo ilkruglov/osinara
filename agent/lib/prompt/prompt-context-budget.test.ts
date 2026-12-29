@@ -74,7 +74,9 @@ const FAMILY_CHARACTER_BUDGET = 20_200;
 // 8 September for the group length ceiling and by 100 for the mandatory used-memory directive.
 // +1 000 on 16 October 2026: the character section, where one swear word answers a direct insult.
 // +400 on 11 December 2026: the same follow-up rule (measured 15 454).
-const EXTERNAL_CHARACTER_BUDGET = 15_500;
+// +600 on 29 December 2026: the note left in place of an attachment the group may not read, so
+// that Mia names the missing right instead of «the file did not come» (measured 16 009).
+const EXTERNAL_CHARACTER_BUDGET = 16_100;
 // Raised by 400 on 5 September 2026 for the memory policy: the used-memory directive and the
 // selection criterion with the discussion-summary slot, then by 400 on 6 September for the
 // addressing section with the explicit silence directive, then by 2 200 on 7 September for the
@@ -98,7 +100,8 @@ const EXTERNAL_CHARACTER_BUDGET = 15_500;
 // +300 on 8 December 2026: the same follow-up rule of mode `all` (measured 27 358).
 // +800 on 11 December 2026: the same follow-up rule and the search rule that names the kind of
 // claim (numbers, law, lists, news) and says earlier answers are no source (measured 28 150).
-const EXTERNAL_WORST_CASE_CHARACTER_BUDGET = 28_200;
+// +600 on 29 December 2026: the same note rule (measured 28 705).
+const EXTERNAL_WORST_CASE_CHARACTER_BUDGET = 28_800;
 // Raised by 300 on 5 September 2026 for the two analyst skill lines in the external grant block,
 // then by 600 the same day for the memory policy (used-memory directive, selection criterion),
 // then by 300 for the owner's rule on mild, self-invented swearing in the core, then by 300 on

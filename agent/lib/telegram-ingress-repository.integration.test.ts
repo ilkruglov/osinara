@@ -174,7 +174,7 @@ describeWithDatabase("telegramIngressRepository", () => {
     expect(count.rows[0]?.count).toBe("1");
   });
 
-  it("leaves no tombstone for a refused photo whose post still has text, so the text is queued", async () => {
+  it("remembers the refusal of a photo and queues only the note of it", async () => {
     const family = await database().query<{ id: string }>(
       "INSERT INTO families (name) VALUES ('Ingress rich family') RETURNING id",
     );
@@ -185,22 +185,31 @@ describeWithDatabase("telegramIngressRepository", () => {
       [family.rows[0]!.id],
     );
     const update = updateInput("1003", "telegram:group:-100-rich", "пост канала с фото");
+    const described = {
+      ...update,
+      payload: {
+        ...update.payload,
+        message: {
+          caption: "пост канала с фото",
+          osinara_refused_media: { kind: "photo", note: "[фото, в этом чате не открывается]" },
+        },
+      },
+    };
 
     await expect(
       telegramIngressRepository.acceptMedia({
         chatId: "-100-rich",
         chatType: "supergroup",
         mediaKind: "native_photo",
-        textFallback: true,
+        describable: true,
         updateId: update.updateId,
       }),
-    ).resolves.toBe(false);
-    await expect(telegramIngressRepository.enqueue(update)).resolves.toBe("inserted");
-    const ignored = await database().query(
-      "SELECT 1 FROM telegram_ingress_ignored_updates WHERE update_id = $1",
-      [update.updateId],
-    );
-    expect(ignored.rowCount).toBe(0);
+    ).resolves.toBe("described");
+    // The update with its file never gets in, before the note or after it.
+    await expect(telegramIngressRepository.enqueue(update)).resolves.toBe("duplicate");
+    await expect(telegramIngressRepository.enqueue(described)).resolves.toBe("inserted");
+    await expect(telegramIngressRepository.enqueue(described)).resolves.toBe("duplicate");
+    await expect(telegramIngressRepository.enqueue(update)).resolves.toBe("duplicate");
   });
 
   it("treats a redelivered rich post with its file as the duplicate of its stored text-only shape", async () => {
@@ -252,7 +261,7 @@ describeWithDatabase("telegramIngressRepository", () => {
         mediaKind: "native_photo",
         updateId: update.updateId,
       }),
-    ).resolves.toBe(false);
+    ).resolves.toBe("dropped");
     await database().query(
       "UPDATE telegram_groups SET type = 'family_private' WHERE telegram_chat_id = '-100-policy'",
     );
@@ -263,7 +272,7 @@ describeWithDatabase("telegramIngressRepository", () => {
         mediaKind: "native_photo",
         updateId: update.updateId,
       }),
-    ).resolves.toBe(false);
+    ).resolves.toBe("dropped");
     await expect(telegramIngressRepository.enqueue(update)).resolves.toBe("duplicate");
 
     const retained = await database().query<{ ignored: string; queued: string }>(
@@ -296,7 +305,7 @@ describeWithDatabase("telegramIngressRepository", () => {
         mediaKind: "native_photo",
         updateId: "1010",
       }),
-    ).resolves.toBe(true);
+    ).resolves.toBe("accepted");
     await expect(
       telegramIngressRepository.acceptMedia({
         chatId: "-100-photo",
@@ -304,7 +313,7 @@ describeWithDatabase("telegramIngressRepository", () => {
         mediaKind: "image_document_candidate",
         updateId: "1011",
       }),
-    ).resolves.toBe(true);
+    ).resolves.toBe("accepted");
     await expect(
       telegramIngressRepository.acceptMedia({
         chatId: "-100-photo",
@@ -312,7 +321,7 @@ describeWithDatabase("telegramIngressRepository", () => {
         mediaKind: "unsupported_media",
         updateId: "1014",
       }),
-    ).resolves.toBe(false);
+    ).resolves.toBe("dropped");
 
     const ignored = await database().query<{ update_id: string }>(
       "SELECT update_id::text FROM telegram_ingress_ignored_updates ORDER BY update_id",
@@ -343,7 +352,7 @@ describeWithDatabase("telegramIngressRepository", () => {
         mediaKind: "office_document_candidate",
         updateId: "1031",
       }),
-    ).resolves.toBe(true);
+    ).resolves.toBe("accepted");
     await expect(
       telegramIngressRepository.acceptMedia({
         chatId: "-100-no-docs",
@@ -351,7 +360,7 @@ describeWithDatabase("telegramIngressRepository", () => {
         mediaKind: "office_document_candidate",
         updateId: "1032",
       }),
-    ).resolves.toBe(false);
+    ).resolves.toBe("dropped");
   });
 
   it("accepts text-document candidates only for an external group with attachment import enabled", async () => {
@@ -375,7 +384,7 @@ describeWithDatabase("telegramIngressRepository", () => {
         mediaKind: "text_document_candidate",
         updateId: "1015",
       }),
-    ).resolves.toBe(true);
+    ).resolves.toBe("accepted");
     await expect(
       telegramIngressRepository.acceptMedia({
         chatId: "-100-text-disabled",
@@ -383,7 +392,7 @@ describeWithDatabase("telegramIngressRepository", () => {
         mediaKind: "text_document_candidate",
         updateId: "1016",
       }),
-    ).resolves.toBe(false);
+    ).resolves.toBe("dropped");
     await expect(
       database().query("SELECT 1 FROM telegram_ingress_ignored_updates WHERE update_id = 1016"),
     ).resolves.toMatchObject({ rowCount: 1 });
@@ -408,7 +417,7 @@ describeWithDatabase("telegramIngressRepository", () => {
         mediaKind: "native_photo",
         updateId: "1013",
       }),
-    ).resolves.toBe(false);
+    ).resolves.toBe("dropped");
     await expect(
       database().query("SELECT 1 FROM telegram_ingress_ignored_updates WHERE update_id = 1013"),
     ).resolves.toMatchObject({ rowCount: 1 });
@@ -433,7 +442,7 @@ describeWithDatabase("telegramIngressRepository", () => {
         mediaKind: "native_photo",
         updateId: "1012",
       }),
-    ).resolves.toBe(true);
+    ).resolves.toBe("accepted");
 
     // Revocation after receipt must win at the live onMessage boundary before any remote download.
     await database().query(

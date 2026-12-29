@@ -13,11 +13,8 @@ import type { PoolClient } from "pg";
 
 import { lockApplicationConversation } from "./conversation-lock.js";
 import { journalText } from "./secret-redaction.js";
-import {
-  telegramForwardMarker,
-  telegramMessageText,
-  withForwardMarker,
-} from "./telegram-message-policy.js";
+import { telegramMessageText } from "./telegram-message-policy.js";
+import { markedTelegramText, readTelegramRefusedMedia } from "./telegram-refused-media.js";
 
 const POSTGRES_BIGINT_MAX = 9_223_372_036_854_775_807n;
 const MILLISECONDS_PER_SECOND = 1_000;
@@ -70,6 +67,8 @@ export function telegramMessageSentAt(message: TelegramMessage): Date {
 }
 
 export function telegramMessageKind(message: TelegramMessage): string {
+  const refused = readTelegramRefusedMedia(message.raw);
+  if (refused) return refused.kind;
   // Media keys survive Eve parsing in `raw`; only the compact kind is persisted.
   for (const kind of [
     "voice",
@@ -94,12 +93,13 @@ export function telegramMessageKind(message: TelegramMessage): string {
 }
 
 export function telegramMessageContent(message: TelegramMessage): string | null {
-  // A forward is someone else's words: the journal keeps the mark with them.
-  const content = withForwardMarker(
-    telegramForwardMarker(message.raw),
-    telegramMessageText(message).trim(),
-  );
-  return content ? journalText(content) : null;
+  // A forward is someone else's words and a refused file is not here to look at: both marks stay.
+  const content = markedTelegramText(message.raw, telegramMessageText(message).trim());
+  if (!content) return null;
+  const shown = journalText(content);
+  // A caption hidden as a secret takes the words, not the marks that a file came and from whom.
+  if (shown !== null || !readTelegramRefusedMedia(message.raw)) return shown;
+  return markedTelegramText(message.raw, "");
 }
 
 export function telegramSenderDisplayName(message: TelegramMessage): string | null {

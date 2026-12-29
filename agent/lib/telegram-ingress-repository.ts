@@ -24,19 +24,40 @@ import {
   type TelegramPrivateBurstPolicy,
 } from "./telegram-ingress-contract.js";
 import { telegramIngressProcessingRepository } from "./telegram-ingress-processing-repository.js";
+import { carriesRefusedMediaNote } from "./telegram-refused-media.js";
 import { withoutRichMediaBlocks } from "./telegram-rich-message.js";
 import { telegramIngressSessionCursorRepository } from "./telegram-ingress-session-cursor-repository.js";
 import { TURN_START_LOCK_SQL, TURN_START_PAUSED_SQL } from "./deploy/turn-start-pause.js";
 
 const IGNORED_MEDIA_REASON = "external_media";
+/** The file stayed out, its words and a note of it are queued. */
+const DESCRIBED_MEDIA_REASON = "external_media_described";
 
-async function insertIgnoredMedia(client: PoolClient, updateId: string): Promise<void> {
+async function insertIgnoredMedia(
+  client: PoolClient,
+  updateId: string,
+  reason: string,
+): Promise<void> {
   await client.query(
     `INSERT INTO telegram_ingress_ignored_updates (update_id, reason)
      VALUES ($1, $2)
      ON CONFLICT (update_id) DO NOTHING`,
-    [updateId, IGNORED_MEDIA_REASON],
+    [updateId, reason],
   );
+}
+
+/** What an earlier delivery of this update was refused as, or null. */
+async function refusedBefore(
+  client: PoolClient,
+  updateId: string,
+): Promise<"described" | "dropped" | null> {
+  const ignored = await client.query<{ reason: string }>(
+    "SELECT reason FROM telegram_ingress_ignored_updates WHERE update_id = $1",
+    [updateId],
+  );
+  const row = ignored.rows[0];
+  if (!row) return null;
+  return row.reason === DESCRIBED_MEDIA_REASON ? "described" : "dropped";
 }
 
 async function rollbackAndRethrow(client: PoolClient, error: unknown): Promise<never> {
@@ -98,13 +119,11 @@ export const telegramIngressRepository: TelegramIngressRepository = {
     try {
       await client.query("BEGIN");
       await client.query("SELECT pg_advisory_xact_lock($1::bigint)", [input.updateId]);
-      const ignored = await client.query(
-        "SELECT 1 FROM telegram_ingress_ignored_updates WHERE update_id = $1",
-        [input.updateId],
-      );
-      if (ignored.rowCount) {
+      // A refusal stands for every later delivery of the update, whatever the group may read now.
+      const refused = await refusedBefore(client, input.updateId);
+      if (refused) {
         await client.query("COMMIT");
-        return false;
+        return refused;
       }
       const queued = await client.query(
         "SELECT 1 FROM telegram_ingress_updates WHERE update_id = $1",
@@ -112,16 +131,16 @@ export const telegramIngressRepository: TelegramIngressRepository = {
       );
       if (queued.rowCount) {
         await client.query("COMMIT");
-        return true;
+        return "accepted";
       }
       if (input.chatType === "private") {
         await client.query("COMMIT");
-        return true;
+        return "accepted";
       }
       if (input.chatType === "channel") {
-        await insertIgnoredMedia(client, input.updateId);
+        await insertIgnoredMedia(client, input.updateId, IGNORED_MEDIA_REASON);
         await client.query("COMMIT");
-        return false;
+        return "dropped";
       }
 
       // Serialize absent rows and type changes with group administration before fixing the decision.
@@ -140,7 +159,7 @@ export const telegramIngressRepository: TelegramIngressRepository = {
       const externalAllowlist = parseExternalGroupToolAllowlist(policy?.tool_allowlist);
       if (policy?.type === "family_private") {
         await client.query("COMMIT");
-        return true;
+        return "accepted";
       }
       if (
         policy?.type === "external" &&
@@ -148,7 +167,7 @@ export const telegramIngressRepository: TelegramIngressRepository = {
         externalAllowlist?.has("import_telegram_attachment") === true
       ) {
         await client.query("COMMIT");
-        return true;
+        return "accepted";
       }
       if (
         policy?.type === "external" &&
@@ -156,7 +175,7 @@ export const telegramIngressRepository: TelegramIngressRepository = {
         externalAllowlist?.has("inspect_workspace_image") === true
       ) {
         await client.query("COMMIT");
-        return true;
+        return "accepted";
       }
       // PDF, Word and PowerPoint the model reads in its request (plan 2026-12-03, part 2).
       if (
@@ -165,12 +184,19 @@ export const telegramIngressRepository: TelegramIngressRepository = {
         externalAllowlist?.has("read_documents") === true
       ) {
         await client.query("COMMIT");
-        return true;
+        return "accepted";
       }
-      // A refused photo of a post that still has text leaves no tombstone: the text is queued.
-      if (!input.textFallback) await insertIgnoredMedia(client, input.updateId);
+      // Only a connected external group keeps the words of a message whose file it may not read.
+      // The decision is written before the note is queued: a crash or a second delivery between the
+      // two must not let the file in once the group gets the right.
+      const described = policy?.type === "external" && input.describable === true;
+      await insertIgnoredMedia(
+        client,
+        input.updateId,
+        described ? DESCRIBED_MEDIA_REASON : IGNORED_MEDIA_REASON,
+      );
       await client.query("COMMIT");
-      return false;
+      return described ? "described" : "dropped";
     } catch (error) {
       return rollbackAndRethrow(client, error);
     } finally {
@@ -185,11 +211,9 @@ export const telegramIngressRepository: TelegramIngressRepository = {
       await client.query("BEGIN");
       // One update-id lock serializes accepted payloads with payload-free ignored tombstones.
       await client.query("SELECT pg_advisory_xact_lock($1::bigint)", [input.updateId]);
-      const ignored = await client.query(
-        "SELECT 1 FROM telegram_ingress_ignored_updates WHERE update_id = $1",
-        [input.updateId],
-      );
-      if (ignored.rowCount) {
+      // Of a refused update only its note is queued, never the update with the file.
+      const refused = await refusedBefore(client, input.updateId);
+      if (refused && !(refused === "described" && carriesRefusedMediaNote(input.payload))) {
         await client.query("COMMIT");
         return "duplicate";
       }

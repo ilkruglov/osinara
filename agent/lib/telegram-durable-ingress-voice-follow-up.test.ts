@@ -39,7 +39,7 @@ function storage(): TelegramIngressRepository {
     voice: { fileId: "voice-file-1", fileSize: 512, mimeType: "audio/ogg" },
   };
   return {
-    acceptMedia: vi.fn().mockResolvedValue(true),
+    acceptMedia: vi.fn().mockResolvedValue("accepted"),
     beginDispatch: vi.fn(),
     beginVoiceTranscription: vi.fn().mockResolvedValue("started"),
     claimFollowing: vi.fn().mockResolvedValue([]),
@@ -70,7 +70,7 @@ async function drain(followsUp: boolean, authorized = true) {
   if (!update) throw new Error("AGENT_TEST_TELEGRAM_UPDATE_INVALID: Не создано обновление");
   let background: Promise<unknown> | undefined;
   const handle = createTelegramDurableIngress({
-    acceptMedia: vi.fn().mockResolvedValue(true),
+    acceptMedia: vi.fn().mockResolvedValue("accepted"),
     authorizeVoice: vi.fn().mockResolvedValue(authorized),
     botUsername: "osinara_bot",
     handleSoftwareUpdateCallback: vi.fn().mockResolvedValue(false),

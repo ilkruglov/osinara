@@ -5,12 +5,14 @@
  * - `TelegramInboundMediaKind`: strict none/photo/readable-text/unsupported-media decision.
  * - `classifyTelegramInboundMedia`: fail-closed classifier over raw and Eve-parsed media.
  * - `hasTelegramInboundMedia`: identifies file-bearing updates without downloading their bytes.
- * - `hasTelegramRawMediaBesidesLifted`: a rich post's media beyond the one lifted file.
+ * - `TELEGRAM_MEDIA_FIELDS`, `containsTelegramFileReference`: the attachment fields of a message and
+ *   whether a part of it still names a file, for storing a message without its refused file.
  * - `isAgentNameMentioned`: recognizes agent-name stems with any suffix at Unicode word boundaries.
  * - `isMessageAddressedToBot`: preserves private, mention, and reply behavior.
  * - `isTelegramSlashCommand`: identifies command-shaped text reserved for application handlers.
  * - `isTelegramForward`, `telegramForwardMarker`, `withForwardMarker`, `withoutForwardMarker`: a
  *   forward is someone else's words, marked where the model first reads it.
+ * - `markName`: a name from an update made safe inside such a one-line mark.
  * - `isReplyToBot`: verifies that a Telegram reply targets this exact bot identity.
  * - `TELEGRAM_EVE_UPLOAD_POLICY`: prevents direct file delivery to the text-only primary model.
  */
@@ -24,11 +26,7 @@ import {
 import { clipText, flattenDisplayText } from "./display-text.js";
 import { asRecord } from "./json-value.js";
 import { journalText } from "./secret-redaction.js";
-import {
-  richMediaIsLifted,
-  richMessageMedia,
-  richMessagePlainText,
-} from "./telegram-rich-message.js";
+import { richMediaIsLifted, richMessagePlainText } from "./telegram-rich-message.js";
 
 interface TelegramDispatchMessage {
   chat: {
@@ -74,6 +72,8 @@ const TELEGRAM_INBOUND_MEDIA_FIELDS = [
   "video_note",
   "voice",
 ] as const;
+/** Every field of a message that is an attachment, whatever is in it. */
+export const TELEGRAM_MEDIA_FIELDS: ReadonlySet<string> = new Set(TELEGRAM_INBOUND_MEDIA_FIELDS);
 const TELEGRAM_CONDITIONAL_MEDIA_FIELDS = [
   "chat_shared",
   "poll",
@@ -101,26 +101,8 @@ function conditionalFieldIsMedia(raw: Record<string, unknown>, field: string): b
   return containsTelegramFileReference(raw[field]);
 }
 
-/**
- * True when the raw message carries any file besides the one lifted out of its rich blocks: a
- * voice field, a second file, a poll with a file. The ingress keeps the text of a refused rich
- * post only when the lifted file was the whole of its media.
- */
-export function hasTelegramRawMediaBesidesLifted(raw: Record<string, unknown>): boolean {
-  const lifted = richMessageMedia(raw);
-  if (lifted === null) return true;
-  const liftedField = lifted.kind === "photo" ? "photo" : "document";
-  return (
-    TELEGRAM_INBOUND_MEDIA_FIELDS.some(
-      (field) => field !== liftedField && Object.hasOwn(raw, field),
-    ) ||
-    TELEGRAM_CONDITIONAL_MEDIA_FIELDS.some(
-      (field) => field !== "rich_message" && conditionalFieldIsMedia(raw, field),
-    )
-  );
-}
-
-function containsTelegramFileReference(value: unknown): boolean {
+/** Whether a part of an update names a file Telegram would serve. */
+export function containsTelegramFileReference(value: unknown): boolean {
   // Conditional structures can be text-only, so search only their own subtree for actual files.
   const pending = [value];
   const visited = new Set<object>();
@@ -231,21 +213,22 @@ const LEGACY_FORWARD_KEYS = [
   "forward_sender_name",
   "forward_date",
 ];
-// Every mark `forwardMarker` writes: a name in it is one line with no bracket (`rawText`).
+// Every mark `forwardMarker` writes: a name in it is one line with no bracket (`markName`).
 const FORWARD_MARKER_PREFIX = /^\[переслано[^\]\n]*\]\n?/u;
 
 /** A name from someone else's update, made safe for a one-line mark (review, 26 November 2026). */
-function rawText(value: unknown, key: string): string | null {
-  const field = asRecord(value)?.[key];
-  if (typeof field !== "string") return null;
+export function markName(value: unknown, limit = FORWARD_NAME_MAX_CHARACTERS): string | null {
+  if (typeof value !== "string") return null;
   // Masked first, on the name as Telegram gave it: removing brackets or cutting before that would
   // leave a key or a password in a link in a shape no rule recognizes.
-  const masked = field.trim() === "" ? null : journalText(field);
+  const masked = value.trim() === "" ? null : journalText(value);
   if (!masked) return null;
   // One line, and no bracket that could close the mark early.
   const flat = flattenDisplayText(masked.replace(/[[\]]/gu, " "));
-  return flat ? clipText(flat, FORWARD_NAME_MAX_CHARACTERS) : null;
+  return flat ? clipText(flat, limit) : null;
 }
+
+const rawText = (value: unknown, key: string) => markName(asRecord(value)?.[key]);
 
 function rawPersonName(user: unknown): string | null {
   const name = [rawText(user, "first_name"), rawText(user, "last_name")].filter(Boolean).join(" ");

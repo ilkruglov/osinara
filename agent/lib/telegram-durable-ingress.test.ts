@@ -57,7 +57,7 @@ function repository() {
   return {
     claim,
     value: {
-      acceptMedia: vi.fn().mockResolvedValue(true),
+      acceptMedia: vi.fn().mockResolvedValue("accepted"),
       beginDispatch: vi.fn(),
       beginVoiceTranscription: vi.fn().mockResolvedValue("started"),
       claimFollowing: vi.fn().mockResolvedValue([]),
@@ -89,7 +89,7 @@ describe("createTelegramDurableIngress", () => {
     storage.value.claimNext.mockReset().mockResolvedValueOnce(null).mockResolvedValueOnce(null);
     const ready = vi.fn().mockResolvedValueOnce(20).mockResolvedValueOnce(null);
     const handle = createTelegramDurableIngress({
-      acceptMedia: vi.fn().mockResolvedValue(true),
+      acceptMedia: vi.fn().mockResolvedValue("accepted"),
       authorizeVoice: vi.fn().mockResolvedValue(true),
       botUsername: "osinara_bot",
       handleSoftwareUpdateCallback: vi.fn().mockResolvedValue(false),
@@ -120,7 +120,7 @@ describe("createTelegramDurableIngress", () => {
     storage.value.claimNext.mockReset().mockResolvedValue(null);
     storage.value.releaseStaleLeases.mockResolvedValue(1);
     const handle = createTelegramDurableIngress({
-      acceptMedia: vi.fn().mockResolvedValue(true),
+      acceptMedia: vi.fn().mockResolvedValue("accepted"),
       authorizeVoice: vi.fn().mockResolvedValue(true),
       botUsername: "osinara_bot",
       handleSoftwareUpdateCallback: vi.fn().mockResolvedValue(false),
@@ -166,7 +166,7 @@ describe("createTelegramDurableIngress", () => {
     if (!update)
       throw new Error("AGENT_TEST_TELEGRAM_UPDATE_INVALID: Не создано тестовое обновление");
     const handle = createTelegramDurableIngress({
-      acceptMedia: vi.fn().mockResolvedValue(true),
+      acceptMedia: vi.fn().mockResolvedValue("accepted"),
       authorizeVoice: vi.fn().mockResolvedValue(true),
       botUsername: "osinara_bot",
       handleSoftwareUpdateCallback: vi.fn().mockResolvedValue(false),
@@ -249,7 +249,7 @@ describe("createTelegramDurableIngress", () => {
     if (!update)
       throw new Error("AGENT_TEST_TELEGRAM_UPDATE_INVALID: Не создано тестовое обновление");
     const handle = createTelegramDurableIngress({
-      acceptMedia: vi.fn().mockResolvedValue(true),
+      acceptMedia: vi.fn().mockResolvedValue("accepted"),
       authorizeVoice: vi.fn().mockResolvedValue(false),
       botUsername: "osinara_bot",
       handleSoftwareUpdateCallback: vi.fn().mockResolvedValue(false),
@@ -315,7 +315,7 @@ describe("createTelegramDurableIngress", () => {
     });
     const logged = vi.spyOn(console, "info").mockImplementation(() => {});
     const handle = createTelegramDurableIngress({
-      acceptMedia: vi.fn().mockResolvedValue(true),
+      acceptMedia: vi.fn().mockResolvedValue("accepted"),
       authorizeVoice: vi.fn(),
       botUsername: "osinara_bot",
       handleSoftwareUpdateCallback: vi.fn().mockResolvedValue(false),
@@ -396,7 +396,7 @@ describe("createTelegramDurableIngress", () => {
       id: "session-resumed",
     });
     const handle = createTelegramDurableIngress({
-      acceptMedia: vi.fn().mockResolvedValue(true),
+      acceptMedia: vi.fn().mockResolvedValue("accepted"),
       authorizeVoice: vi.fn(),
       botUsername: "osinara_bot",
       handleSoftwareUpdateCallback: vi.fn().mockResolvedValue(false),
@@ -467,7 +467,7 @@ describe("createTelegramDurableIngress", () => {
         };
       });
     const handle = createTelegramDurableIngress({
-      acceptMedia: vi.fn().mockResolvedValue(true),
+      acceptMedia: vi.fn().mockResolvedValue("accepted"),
       authorizeVoice: vi.fn().mockResolvedValue(false),
       botUsername: "osinara_bot",
       handleSoftwareUpdateCallback: vi.fn().mockResolvedValue(false),
@@ -543,7 +543,7 @@ describe("createTelegramDurableIngress", () => {
       id: "session-rich",
     });
     const handle = createTelegramDurableIngress({
-      acceptMedia: vi.fn().mockResolvedValue(true),
+      acceptMedia: vi.fn().mockResolvedValue("accepted"),
       authorizeVoice: vi.fn(),
       botUsername: "osinara_bot",
       handleSoftwareUpdateCallback: vi.fn().mockResolvedValue(false),
@@ -606,7 +606,7 @@ describe("createTelegramDurableIngress", () => {
     _dispatch: ReturnType<typeof vi.fn>,
   ) {
     return createTelegramDurableIngress({
-      acceptMedia: vi.fn().mockResolvedValue(true),
+      acceptMedia: vi.fn().mockResolvedValue("accepted"),
       authorizeVoice: vi.fn(),
       botUsername: "osinara_bot",
       handleSoftwareUpdateCallback: vi.fn().mockResolvedValue(false),
@@ -702,8 +702,10 @@ describe("createTelegramDurableIngress", () => {
     expect(dispatch.mock.calls[2]?.[0].message.raw.osinara_series).toEqual({
       addressed: true,
       earlierUpdateIds: ["6001", "6002"],
+      followsUp: true,
       role: "current",
       telegramMessageIds: ["6001", "6002"],
+      words: expect.any(String),
     });
     // Each member keeps the address in the queue: a tail that a failure or a restart returns there
     // is still answered when it comes back without the caption that called Mia.
@@ -845,8 +847,10 @@ describe("createTelegramDurableIngress", () => {
     expect(dispatch.mock.calls[2]?.[0].message.raw.osinara_series).toEqual({
       addressed: true,
       earlierUpdateIds: ["2001", "2002"],
+      followsUp: true,
       role: "current",
       telegramMessageIds: ["2001", "2002"],
+      words: "Мия, смотри\nвот первый пункт\nи второй",
     });
     expect(storage.value.beginDispatch.mock.calls.map((call) => call[0])).toEqual([
       "2001",
@@ -891,7 +895,7 @@ describe("createTelegramDurableIngress", () => {
     const notifyFailure = vi.fn();
     const dispatch = vi.fn();
     const handle = createTelegramDurableIngress({
-      acceptMedia: vi.fn().mockResolvedValue(true),
+      acceptMedia: vi.fn().mockResolvedValue("accepted"),
       authorizeVoice: vi.fn(),
       botUsername: "osinara_bot",
       handleSoftwareUpdateCallback: vi.fn().mockResolvedValue(false),
@@ -1028,7 +1032,7 @@ describe("createTelegramDurableIngress", () => {
         id: "session-long",
       });
     const handle = createTelegramDurableIngress({
-      acceptMedia: vi.fn().mockResolvedValue(true),
+      acceptMedia: vi.fn().mockResolvedValue("accepted"),
       authorizeVoice: vi.fn(),
       botUsername: "osinara_bot",
       handleSoftwareUpdateCallback: vi.fn().mockResolvedValue(false),
@@ -1109,7 +1113,7 @@ describe("createTelegramDurableIngress", () => {
     const dispatch = vi.fn().mockRejectedValueOnce(hookMissing());
     const notifyFailure = vi.fn();
     const handle = createTelegramDurableIngress({
-      acceptMedia: vi.fn().mockResolvedValue(true),
+      acceptMedia: vi.fn().mockResolvedValue("accepted"),
       authorizeVoice: vi.fn(),
       botUsername: "osinara_bot",
       handleSoftwareUpdateCallback: vi.fn().mockResolvedValue(false),
@@ -1185,16 +1189,18 @@ describe("createTelegramDurableIngress", () => {
     expect(dispatch.mock.calls[0]?.[0].message.raw.osinara_series).toBeUndefined();
   });
 
-  it("acknowledges rejected external media without enqueue, download, or dispatch", async () => {
+  it("acknowledges a refused service event with a file without enqueue, download, or dispatch", async () => {
     const storage = repository();
     storage.value.claimNext.mockReset().mockResolvedValue(null);
-    const acceptMedia = vi.fn().mockResolvedValue(false);
+    const acceptMedia = vi.fn().mockResolvedValue("dropped");
     const transcribeVoice = vi.fn();
     const dispatch = vi.fn();
     const waitUntil = vi.fn();
     const raw = voicePayload();
     const rawMessage = raw.message as Record<string, unknown>;
     rawMessage.chat = { id: -1001, type: "supergroup" };
+    delete rawMessage.voice;
+    rawMessage.new_chat_photo = [{ file_id: "chat-photo", height: 1, width: 1 }];
     const update = parseTelegramUpdate(raw);
     if (!update || update.kind !== "message") {
       throw new Error("AGENT_TEST_TELEGRAM_UPDATE_INVALID: Не создано тестовое сообщение");
@@ -1229,7 +1235,7 @@ describe("createTelegramDurableIngress", () => {
   it("keeps the text of a rich post whose photo the external group may not read", async () => {
     const storage = repository();
     storage.value.claimNext.mockReset().mockResolvedValue(null);
-    const acceptMedia = vi.fn().mockResolvedValue(false);
+    const acceptMedia = vi.fn().mockResolvedValue("described");
     const raw = {
       message: {
         chat: { id: -1_003_576_522_523, type: "supergroup" },
@@ -1294,59 +1300,10 @@ describe("createTelegramDurableIngress", () => {
     expect(JSON.stringify(stored.payload)).not.toContain("p-large");
   });
 
-  it("refuses a rich post with text when its media is not the lifted photo alone", async () => {
-    const storage = repository();
-    storage.value.claimNext.mockReset().mockResolvedValue(null);
-    const acceptMedia = vi.fn().mockResolvedValue(false);
-    const raw = {
-      message: {
-        chat: { id: -1_003_576_522_523, type: "supergroup" },
-        date: 1_792_736_474,
-        from: { first_name: "Telegram", id: 777_000, is_bot: false },
-        message_id: 96_493,
-        rich_message: {
-          blocks: [
-            { type: "video", video: { file_id: "v1" } },
-            { text: "пост с видео", type: "paragraph" },
-          ],
-        },
-        voice: { duration: 3, file_id: "voice-1", mime_type: "audio/ogg" },
-      },
-      update_id: 85_121_295,
-    };
-    const update = parseTelegramUpdate(raw);
-    if (!update || update.kind !== "message") throw new Error("AGENT_TEST_TELEGRAM_UPDATE_INVALID");
-    const handle = createTelegramDurableIngress({
-      acceptMedia,
-      authorizeVoice: vi.fn(),
-      botUsername: "osinara_bot",
-      handleSoftwareUpdateCallback: vi.fn().mockResolvedValue(false),
-      leaseMilliseconds: 60_000,
-      repository: storage.value,
-      transcribeVoice: vi.fn(),
-    });
-
-    const response = await handle({
-      dispatch: vi.fn(),
-      raw,
-      update,
-      waitUntil: vi.fn(),
-    } as unknown as TelegramVerifiedUpdateContext);
-
-    expect(response.status).toBe(200);
-    expect(acceptMedia).toHaveBeenCalledWith(
-      expect.anything(),
-      "85121295",
-      "unsupported_media",
-      false,
-    );
-    expect(storage.value.enqueue).not.toHaveBeenCalled();
-  });
-
   it("meets the gate with a lifted rich document and keeps the text when the file is refused", async () => {
     const storage = repository();
     storage.value.claimNext.mockReset().mockResolvedValue(null);
-    const acceptMedia = vi.fn().mockResolvedValue(false);
+    const acceptMedia = vi.fn().mockResolvedValue("described");
     const document = {
       file_id: "d1",
       file_name: "правила.md",
@@ -1411,7 +1368,7 @@ describe("createTelegramDurableIngress", () => {
   it("stores a rich post that lifted nothing as text without its file references", async () => {
     const storage = repository();
     storage.value.claimNext.mockReset().mockResolvedValue(null);
-    const acceptMedia = vi.fn().mockResolvedValue(true);
+    const acceptMedia = vi.fn().mockResolvedValue("accepted");
     const raw = {
       message: {
         chat: { id: -1_003_576_522_523, type: "supergroup" },
@@ -1447,7 +1404,13 @@ describe("createTelegramDurableIngress", () => {
       waitUntil: vi.fn(),
     } as unknown as TelegramVerifiedUpdateContext);
 
-    expect(acceptMedia).not.toHaveBeenCalled();
+    // The gate decides whether the chat gets a note; accepted, the post is its text as before.
+    expect(acceptMedia).toHaveBeenCalledWith(
+      expect.anything(),
+      "85121297",
+      "unsupported_media",
+      true,
+    );
     const stored = storage.value.enqueue.mock.calls[0]![0] as {
       payload: { message: { rich_message: { blocks: unknown[] } } };
     };
@@ -1461,7 +1424,7 @@ describe("createTelegramDurableIngress", () => {
   it("stores an accepted rich post with its file intact", async () => {
     const storage = repository();
     storage.value.claimNext.mockReset().mockResolvedValue(null);
-    const acceptMedia = vi.fn().mockResolvedValue(true);
+    const acceptMedia = vi.fn().mockResolvedValue("accepted");
     const raw = {
       message: {
         chat: { id: -1_003_576_522_523, type: "supergroup" },
@@ -1531,7 +1494,7 @@ describe("createTelegramDurableIngress", () => {
     if (!pressUpdate)
       throw new Error("AGENT_TEST_TELEGRAM_UPDATE_INVALID: Не создано тестовое нажатие");
     const handle = createTelegramDurableIngress({
-      acceptMedia: vi.fn().mockResolvedValue(false),
+      acceptMedia: vi.fn().mockResolvedValue("described"),
       authorizeVoice: vi.fn(),
       botUsername: "osinara_bot",
       handleSoftwareUpdateCallback: vi.fn().mockResolvedValue(false),
@@ -1555,7 +1518,8 @@ describe("createTelegramDurableIngress", () => {
     } as TelegramVerifiedUpdateContext);
 
     expect(response.status).toBe(200);
-    expect(storage.value.enqueue).toHaveBeenCalledTimes(1);
+    // The refused voice is queued as a note, the press as it is.
+    expect(storage.value.enqueue).toHaveBeenCalledTimes(2);
     expect(noteInboundMessage).toHaveBeenCalledExactlyOnceWith({
       chatId: "-1001",
       message: expect.objectContaining({ date: 1_700_000_000 }),
@@ -1591,7 +1555,7 @@ describe("createTelegramDurableIngress", () => {
     const dispatch = vi.fn().mockResolvedValue(null);
     let backgroundTask: Promise<unknown> | undefined;
     const handle = createTelegramDurableIngress({
-      acceptMedia: vi.fn().mockResolvedValue(true),
+      acceptMedia: vi.fn().mockResolvedValue("accepted"),
       authorizeVoice: vi.fn(),
       botUsername: "osinara_bot",
       handleSoftwareUpdateCallback: vi.fn().mockResolvedValue(false),
@@ -1646,7 +1610,7 @@ describe("createTelegramDurableIngress", () => {
     const dispatch = vi.fn().mockResolvedValue(null);
     let backgroundTask: Promise<unknown> | undefined;
     const handle = createTelegramDurableIngress({
-      acceptMedia: vi.fn().mockResolvedValue(true),
+      acceptMedia: vi.fn().mockResolvedValue("accepted"),
       authorizeVoice: vi.fn(),
       botUsername: "osinara_bot",
       handleSoftwareUpdateCallback: vi.fn().mockResolvedValue(false),

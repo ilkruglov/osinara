@@ -59,15 +59,21 @@ export const NO_PRIVATE_BURST: TelegramPrivateBurstPolicy = {
   quietMilliseconds: 0,
 };
 
+/**
+ * What the ingress does with a message that carries a file: queues it whole, queues its words with
+ * a note of the file (an external group without the right), or drops it.
+ */
+export type TelegramMediaDecision = "accepted" | "described" | "dropped";
+
 export interface TelegramIngressRepository {
   acceptMedia(input: {
     chatId: string;
     chatType: "channel" | "group" | "private" | "supergroup";
     mediaKind: Exclude<TelegramInboundMediaKind, "none">;
-    /** The update still has text to deliver when its media is refused: no tombstone, it is queued. */
-    textFallback?: boolean;
+    /** Without its file the update still says something: its words and a note of what came. */
+    describable?: boolean;
     updateId: string;
-  }): Promise<boolean>;
+  }): Promise<TelegramMediaDecision>;
   beginVoiceTranscription(updateId: string, leaseToken: string): Promise<"completed" | "started">;
   beginDispatch(updateId: string, leaseToken: string): Promise<void>;
   /**

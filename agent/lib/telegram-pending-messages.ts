@@ -22,9 +22,11 @@ import { journalText } from "./secret-redaction.js";
 import {
   classifyTelegramInboundMedia,
   telegramForwardMarker,
+  telegramMessageText,
   withForwardMarker,
 } from "./telegram-message-policy.js";
 import { parseQueuedTelegramUpdate } from "./telegram-queued-update.js";
+import { readTelegramRefusedMedia } from "./telegram-refused-media.js";
 
 export const TELEGRAM_PENDING_MESSAGES_MAX = 10;
 const TELEGRAM_PENDING_MARKER_KEY = "osinara_pending";
@@ -55,7 +57,9 @@ export function pendingMessagesFromPayloads(
     const update = parseQueuedTelegramUpdate(row.payload);
     if (update?.kind !== "message") continue;
     const message: TelegramMessage = update.message;
-    const text = message.text.trim();
+    const refused = readTelegramRefusedMedia(message.raw);
+    // The words of a refused file are its caption.
+    const text = (refused ? telegramMessageText(message) : message.text).trim();
     const media = classifyTelegramInboundMedia(message);
     // A forward is someone else's words, here as in the journal; the mark is cut and masked with
     // the text, so the line keeps its limit.
@@ -65,8 +69,17 @@ export function pendingMessagesFromPayloads(
       : media !== "none" || message.attachments.length > 0
         ? "[вложение]"
         : "";
-    const body =
-      text.length > 0
+    // The note stands for the file and stays when the caption is hidden or cut.
+    const body = refused
+      ? clipText(
+          withForwardMarker(
+            forward,
+            [refused.note, text && clip(text)].filter(Boolean).join(" "),
+            " ",
+          ),
+          TEXT_MAX_CHARACTERS,
+        )
+      : text.length > 0
         ? clip(withForwardMarker(forward, text, " "))
         : placeholder && withForwardMarker(forward, placeholder, " ");
     if (!body) continue;
